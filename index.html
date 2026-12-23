@@ -11,7 +11,6 @@ body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 system-ui,san
 button,input{font:inherit;color:var(--text);background:var(--panel);border:1px solid #453a63;border-radius:8px;padding:10px}
 input{width:100%}
 #go{background:var(--sub);color:#14101f;font-weight:700;padding:16px}
-button:disabled{opacity:.4}
 main{flex:1;display:flex;flex-direction:column;justify-content:flex-end;text-align:center;gap:10px}
 #old{color:var(--dim);font-size:18px}
 #tr{color:var(--sub);font-size:clamp(26px,7vw,48px);font-weight:700;text-wrap:balance}
@@ -34,7 +33,7 @@ main{flex:1;display:flex;flex-direction:column;justify-content:flex-end;text-ali
   <div id="en"></div>
   <div id="next"></div>
 </main>
-<button id="go" disabled>Dinlemeye başla</button>
+<button id="go">Dinlemeye başla</button>
 
 <script id="w" type="javascript/worker">
 let rows=[], index=new Map(), recent=[];
@@ -102,9 +101,10 @@ const $=id=>document.getElementById(id);
 const worker=new Worker(URL.createObjectURL(new Blob([$('w').textContent])));
 const store=(k,v)=>{try{if(v===undefined)return JSON.parse(localStorage.getItem(k))||{};localStorage.setItem(k,JSON.stringify(v));}catch{return {};}};
 const cache=store('tr'), order=store('order');
-let last=null, lastAt=0, shown=0;
+let ready=false, last=null, lastAt=0, shown=0;
 
-function load(src){$('status').textContent=typeof src==='string'?'Dosya indiriliyor…':'Dosya okunuyor, biraz bekle…';$('go').disabled=true;worker.postMessage({load:src,all:$('all').checked});}
+let busy=false;
+function load(src){if(busy)return;busy=true;$('status').textContent=typeof src==='string'?'Dosya indiriliyor…':'Dosya okunuyor, biraz bekle…';worker.postMessage({load:src,all:$('all').checked});}
 const full=()=>new URL($('url').value,location.href).href;
 $('load').onclick=()=>load(full());
 $('file').onchange=e=>e.target.files[0]&&load(e.target.files[0]);
@@ -123,8 +123,9 @@ async function translate(text){
 
 worker.onerror=e=>{$('status').textContent='Dosya işlenemedi: '+e.message;};
 worker.onmessage=async({data:m})=>{
+  if(m.ready!==undefined||m.status?.startsWith('Dosya yüklenemedi'))busy=false;
   if(m.status)$('status').textContent=m.status;
-  if(m.ready){$('status').textContent=m.ready+' satır hazır.';$('go').disabled=!m.ready;}
+  if(m.ready){ready=true;$('status').textContent=m.ready+' satır hazır.'+(on?' Dinliyor…':'');}
   if(!m.hit||m.hit.id===last?.id)return;
   const h=m.hit, mine=++shown;
   if(last&&Date.now()-lastAt<15000&&last.table===h.table){order[last.id]={text:h.text};store('order',order);}
@@ -144,6 +145,13 @@ const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 let rec, on=false, timer=0;
 $('go').onclick=async()=>{
   if(!SR){$('status').textContent='Bu tarayıcı konuşma tanımayı desteklemiyor. Chrome veya Safari dene.';return;}
+  if(!on){
+    if(!window.isSecureContext){$('status').textContent='Mikrofon için sayfayı https adresinden aç.';return;}
+    $('status').textContent='Mikrofon izni isteniyor…';
+    try{(await navigator.mediaDevices.getUserMedia({audio:true})).getTracks().forEach(t=>t.stop());}
+    catch(e){$('status').textContent=e.name==='NotFoundError'?'Mikrofon bulunamadı.':'Mikrofon izni verilmedi. Adres çubuğundaki site ayarlarından izin ver.';return;}
+    if(!ready)load(full());
+  }
   on=!on;
   $('go').textContent=on?'Durdur':'Dinlemeye başla';
   if(!on){rec.stop();$('status').textContent='Durduruldu.';return;}
@@ -162,7 +170,7 @@ $('go').onclick=async()=>{
   };
   rec.onend=()=>{if(on)setTimeout(()=>on&&rec.start(),200);};
   rec.start();
-  $('status').textContent='Dinliyor…';
+  $('status').textContent=ready?'Dinliyor…':'Dinliyor, altyazı dosyası hazırlanıyor…';
   try{await navigator.wakeLock.request('screen');}catch{}
 };
 </script>
