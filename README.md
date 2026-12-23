@@ -13,7 +13,7 @@ Canlı sürüm: <https://mrhasannn.github.io/altyazVI/>
 - **Hızlı başlangıç verisi:** 49 MB'lık ham TSV yerine, yalnızca diyaloglardan üretilmiş kompakt `data/story.tsv` (245.801 satır, sıkıştırılmış ~3,6 MB) kullanılır. İlk açılıştan sonra veri tarayıcı önbelleğinden (Cache Storage) okunur.
 - **Anında Türkçe çeviri:** Google Translate (yedek: MyMemory) üzerinden çevirir; sonuçlar IndexedDB'de saklanır, tekrar eden satırlar anında gelir.
 - **Önçeviri:** Eşleşen satırdan sonra aynı tablodaki sonraki 12 satır (ayarlanabilir) arka planda çevrilir.
-- **Sahne geçmişi:** Ekranın üstünde son iki satır, ortada büyük Türkçe altyazı, altında İngilizce orijinal metin görünür.
+- **Sahne geçmişi:** Ekranın üstünde son iki satır, ortada büyük Türkçe altyazı, altında İngilizce orijinal metin görünür. Yeni satırın çevirisi hazır olana kadar o anki altyazı ekranda kalır; yeni çeviri hazır olunca değişir ve o da bir sonraki gelene kadar ekranda kalır.
 - **Üstte göster (PiP):** Destekleyen tarayıcılarda altyazıyı her zaman üstte kalan küçük bir pencerede gösterir.
 - **Ortam diyalogları (isteğe bağlı):** “Ortam konuşmalarını da ara” seçeneğiyle hikâye dışındaki (`core`: polis telsizi, NPC konuşmaları) ~244 bin satır da aranır.
 - **Yedek veri kaynağı:** Paketli veri bulunamazsa uzaktaki ham TSV'yi indirir; kendi TSV dosyanı veya farklı bir adresi de yükleyebilirsin.

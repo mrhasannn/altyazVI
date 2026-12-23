@@ -62,6 +62,7 @@ main#stage{
 #en{color:var(--text);opacity:.82;font-size:clamp(15px,2.8vw,20px);max-width:46rem;line-height:1.35;overflow-wrap:anywhere}
 #en:empty,#tr:empty,#history:empty,#heard:empty{display:none}
 #heard{color:var(--dim);font-size:13px;font-style:italic;max-width:46rem;overflow-wrap:anywhere}
+#pending{color:var(--dim);font-size:12.5px;letter-spacing:.02em}
 
 .actions{display:flex;gap:10px;flex-wrap:wrap;align-items:stretch}
 #go{flex:1 1 240px;background:linear-gradient(180deg,#ffe98f,#ffd95a);color:#171126;font-weight:800;font-size:18px;border-color:#ffe27a;min-height:56px;box-shadow:0 6px 24px rgba(255,217,90,.16)}
@@ -95,7 +96,7 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
 </head>
 <body>
 <header class="top">
-  <div class="brand"><h1>Canlı Türkçe Altyazı</h1><span class="ver">v5</span></div>
+  <div class="brand"><h1>Canlı Türkçe Altyazı</h1><span class="ver">v5.1</span></div>
   <div id="status" class="status busy"><span class="dot"></span><span id="statusText">Hazırlanıyor…</span></div>
 </header>
 
@@ -104,6 +105,7 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
   <div id="tr">Altyazıyı görmek için dinlemeye başla</div>
   <div id="en"></div>
   <div id="heard"></div>
+  <div id="pending" hidden></div>
 </main>
 
 <div class="actions">
@@ -365,6 +367,7 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
   const historyItems = [];
   let lastShown = null;
   let lastShownAt = 0;
+  let pending = null;            // çevirisi beklenen satır; o sırada ekrandaki eski satır korunur
   let displayToken = 0;
   let lastTestQuery = '';
   let pipWin = null;
@@ -372,12 +375,21 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
   // Konuşma tanıma aynı satırı önce geçici (interim), sonra kesin (final)
   // sonuç olarak iki kez verebilir. Geçici sonuçla gösterilen satırın kesin
   // sonucu tekrar sorguya dönüşüp başka bir satırla eşleşmesin diye yutulur.
+  // Çevirisi henüz gelmemiş (bekleyen) satır için de aynı koruma uygulanır.
   function isEchoOfShown(text) {
-    if (!lastShown || !lastShown.en || Date.now() - lastShownAt > 15000) return false;
+    const now = Date.now();
+    const candidates = [];
+    if (lastShown && lastShown.en && now - lastShownAt <= 15000) candidates.push(lastShown.en);
+    if (pending && pending.en && now - pending.at <= 15000) candidates.push(pending.en);
+    if (!candidates.length) return false;
     const a = Matcher.tokens(text).join(' ');
-    const b = Matcher.tokens(lastShown.en).join(' ');
-    if (!a || !b) return false;
-    return a === b || a.indexOf(b + ' ') === 0 || b.indexOf(a + ' ') === 0;
+    if (!a) return false;
+    for (const c of candidates) {
+      const b = Matcher.tokens(c).join(' ');
+      if (!b) continue;
+      if (a === b || a.indexOf(b + ' ') === 0 || b.indexOf(a + ' ') === 0) return true;
+    }
+    return false;
   }
 
   function pipUpdate(tr, en) {
@@ -404,19 +416,38 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
     pipUpdate(tr || en || '', en || '');
   }
 
-  async function showHit(hit, kind) {
-    const token = ++displayToken;
-    const en = cleanText(hit.text);
-    const cached = memCache.get(en);
+  function setPending(en) {
+    pending = en ? { en: en, at: Date.now() } : null;
+    const p = $('pending');
+    if (!p) return;
+    if (pending) {
+      p.textContent = 'Sonraki satır çevriliyor…';
+      p.hidden = false;
+    } else {
+      p.textContent = '';
+      p.hidden = true;
+    }
+  }
 
+  // Yeni satırı ekrana koyar. Ekranda başka bir satır varsa geçmişe taşır.
+  // Çeviri hazır olmadan bu fonksiyon çağrılmaz; böylece o anki altyazı,
+  // sonrakinin çevirisi gelene kadar ekranda kalır.
+  function applyShown(en, tr) {
     if (lastShown && lastShown.en && lastShown.en !== en) {
       historyItems.push(lastShown);
       if (historyItems.length > 2) historyItems.shift();
       renderHistory();
     }
-    lastShown = { tr: cached || '', en: en };
+    lastShown = { tr: tr || '', en: en };
     lastShownAt = Date.now();
-    setMain(cached || en, en, !cached);
+    setPending(null);
+    setMain(tr || en, en, false);
+  }
+
+  async function showHit(hit, kind) {
+    const token = ++displayToken;
+    const en = cleanText(hit.text);
+    const cached = memCache.get(en);
 
     diag('match', hit.tableName + ' • satır ' + hit.row + ' • ' + hit.ds +
       ' • puan ' + Number(hit.score).toFixed(2) + ' • taban ' + Number(hit.base).toFixed(2) +
@@ -429,18 +460,21 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
 
     if (cached) {
       // Önbellekteki çeviri anında gösterildi; sıradaki satırları önçevir.
+      applyShown(en, cached);
       return;
     }
 
+    // Çeviri gelene kadar ekrandaki (önceki) altyazıyı değiştirme.
+    setPending(en);
     const res = await translateText(en);
     if (token !== displayToken) return; // daha yeni bir satır geldi
+
     if (res.ok) {
-      lastShown.tr = res.tr;
-      setMain(res.tr, en, false);
+      applyShown(en, res.tr);
     } else {
-      $('tr').classList.remove('loading');
-      if (listen.want) setStatus('Çeviri yapılamadı (servis/engel?); İngilizce gösteriliyor.', 'warn');
-      else setStatus('Çeviri yapılamadı (servis/engel?); İngilizce gösteriliyor.', 'warn');
+      // Çeviri hiç yapılamadıysa İngilizce metne geç ve durumu bildir.
+      applyShown(en, '');
+      setStatus('Çeviri yapılamadı (servis/engel?); İngilizce gösteriliyor.', 'warn');
       logEvent('çeviri hatası: ' + res.error);
     }
   }
