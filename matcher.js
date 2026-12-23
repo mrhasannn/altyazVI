@@ -2,9 +2,15 @@
  * altyazVI - eşleştirme çekirdeği
  * Hem Web Worker içinde (importScripts) hem Node testlerinde (require) çalışır.
  *
- * Satırları normalize eder, kelime ters indeksi kurar, konuşma tanımadan gelen
- * hatalı/eksik metinlerle bulanık eşleştirme yapar ve sahne içinde sıralı
- * bağlamı (bir sonraki diyalog satırı) ödüllendirir.
+ * Tasarım:
+ *  - TSV satırlarındaki ~sl:...~, ~n~, ~m~ gibi oyun etiketleri ayrı altyazı
+ *    parçalarına (cue) bölünür; her parça tek bir senaryo satırıdır.
+ *  - Sorgu, senaryo satırının başına (veya ASR birkaç kelimeyi yutmuşsa
+ *    yakınına) sıralı hizalama ile oturtulur. Kelime sırası korunur; kısa
+ *    dolgu kelimeleri atlanabilir, içerik kelimeleri atlanırsa ceza alır.
+ *  - Tablo sırası kronolojik olmadığı için satır sırası takip edilmez.
+ *    Son eşleşen tablo yalnızca küçük bir bağlam avantajı sağlar.
+ *  - Cümlenin başı duyulduğunda yeterli kanıt varsa tam satır döndürülür.
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -21,19 +27,19 @@
     'than too very just also only own same such off down again further once here there when ' +
     'where why how all any both each few more most other some s t re ve ll d m o y im ive id ' +
     'ill youre youve youd youll hes shes its were theyre theyve theyd theyll whats thats whos ' +
-    'lets gotta gonna wanna kinda sorta yeah yeh yep nope ok okay oh ah uh um hmm hey hi hello yo'
+    'lets gotta gonna wanna kinda sorta yeah yeh yep yup nope ok okay aw oh ah uh um hmm hey hi ' +
+    'hello yo'
   ).split(/\s+/));
 
-  const MAX_DF = 8000;        // bundan sık kelimeler indekste aranmaz
-  const FUZZY_DF = 600;       // nadir kelimelerde yazım hatası toleransı
-  const SEQ_WINDOW = 32;      // eşleşmeden sonra sırayla bakılacak satır sayısı
-  const SEQ_TTL = 60000;      // sahne bağlamının geçerlilik süresi (ms)
-  const REPEAT_TTL = 60000;   // aynı satırın tekrar gösterilmemesi için (ms)
-  const GLOBAL_MIN = 0.58;    // global eşleşme için taban puan eşiği
-  const SEQ_MIN = 0.5;        // sıradaki satır için taban puan eşiği
-  const CONTENT_IDF_SINGLE = 7; // tek içerik kelimeli global eşleşme için nadirlik
-  const FOLLOW_AHEAD = 16;     // takip modunda kaç sonraki satıra bakılır
-  const FOLLOW_TTL = 120000;   // takip modunun hareketsizlik süresi (ms)
+  const TABLE_TTL = 180000;     // aynı görev/sahne tablosu bağlamının ömrü
+  const TABLE_BONUS = 0.4;      // aktif tablo adayına küçük avantaj
+  const RECENT_BONUS = 0.08;    // yakın zamanda görülmüş başka tabloya çok küçük avantaj
+  const REPEAT_TTL = 60000;     // aynı satırın tekrar gösterimi için
+  const REPEAT_PENALTY = 0.22;
+  const MAX_CANDIDATES = 7000;
+  const POSTING_MAX = 5000;
+  const AMBIG_MARGIN = 0.14;
+  const LOCK_TTL = 12000;       // kabul edilen satırın kalanını tamamlama süresi
 
   const RE_TAG = /~[^~]*~/g;
   const RE_HTML = /<[^>]*>/g;
@@ -52,15 +58,70 @@
   }
 
   // Metni karşılaştırılabilir kelimelere ayırır.
-  // Aksanlar sadeleşir, kesme işaretleri atılır (don't -> dont, y'know -> yknow).
+  // Aksanlar sadeleşir, kesme işaretleri ve sık kullanılan kısaltmalar
+  // (I'm -> i am, c'mon -> come on, wanna -> want to ...) iki tarafta da aynı
+  // biçime getirilir; böylece ASR'nin açık yazımı ile senaryodaki kısaltma
+  // eşleşir (ör. "How did it go?" ↔ "How'd it go?").
   function tokens(s) {
     if (s == null) return [];
     s = String(s);
     if (s.normalize) s = s.normalize('NFD').replace(RE_DIACRITICS, '');
+    // Köşeli parantezli sahne notları ([laughs], [groans]...) eşleşmede yok sayılır.
+    s = s.replace(/\[[^\]]*\]/g, ' ');
     s = s.toLowerCase().replace(RE_APOS, "'");
+    s = s.replace(/\bcan't\b/g, 'can not')
+      .replace(/\bwon't\b/g, 'will not')
+      .replace(/\bshan't\b/g, 'shall not')
+      .replace(/\bain't\b/g, 'is not')
+      .replace(/\b(\w+)n't\b/g, '$1 not')
+      .replace(/\bcannot\b/g, 'can not');
+    s = s.replace(/\b(how|what|where|who|when|why)'d\b/g, '$1 did');
+    s = s.replace(/\b([a-z]+)'re\b/g, '$1 are')
+      .replace(/\b([a-z]+)'ve\b/g, '$1 have')
+      .replace(/\b([a-z]+)'ll\b/g, '$1 will')
+      .replace(/\bi'm\b/g, 'i am')
+      .replace(/\b(how|what|who|where|when|why)'s\b/g, '$1 is')
+      .replace(/\b(it|that|there|here|he|she)'s\b/g, '$1 is')
+      .replace(/\blet's\b/g, 'let us');
+    s = s.replace(/'em\b/g, ' them')
+      .replace(/'cause\b/g, ' because')
+      .replace(/\bcuz\b/g, ' because')
+      .replace(/\bcos\b/g, ' because')
+      .replace(/\bgonna\b/g, 'going to')
+      .replace(/\bwanna\b/g, 'want to')
+      .replace(/\bgotta\b/g, 'got to')
+      .replace(/\bhafta\b/g, 'have to')
+      .replace(/\bkinda\b/g, 'kind of')
+      .replace(/\bsorta\b/g, 'sort of')
+      .replace(/\boutta\b/g, 'out of')
+      .replace(/\blemme\b/g, 'let me')
+      .replace(/\bgimme\b/g, 'give me')
+      .replace(/\bdunno\b/g, 'do not know')
+      .replace(/\b(?:c'mon|cmon)\b/g, 'come on')
+      .replace(/\by'?know\b/g, 'you know')
+      .replace(/\by'?all\b/g, 'you all')
+      .replace(/\b'?kay\b/g, 'okay')
+      .replace(/\bk\b/g, 'okay')
+      .replace(/\baww+\b/g, 'aw')
+      .replace(/\b(?:hmm+|mm+|mhm+)\b/g, 'hmm')
+      .replace(/\b(?:yeh|yep|yup)\b/g, 'yeah')
+      .replace(/\bhoe\b/g, 'ho')
+      .replace(/\btakeaway\b/g, 'take away')
+      .replace(/\bok\b/g, 'okay');
     s = s.replace(/'/g, '').replace(/[^a-z0-9]+/g, ' ');
     s = s.trim();
     return s ? s.split(' ') : [];
+  }
+
+  // Basit İngilizce gövdeleme (yalnızca eşleştirme için; gösterim metni değişmez).
+  function stem(t) {
+    if (t.length > 4 && /ies$/.test(t)) return t.slice(0, -3) + 'y';
+    if (t.length > 4 && /(ches|shes|sses|xes|zes)$/.test(t)) return t.slice(0, -2);
+    if (t.length > 3 && /s$/.test(t) && !/(ss|us|is)$/.test(t)) return t.slice(0, -1);
+    if (t.length > 5 && /ing$/.test(t)) return t.slice(0, -3);
+    if (t.length > 4 && /in'$/.test(t)) return t.slice(0, -2);
+    if (t.length > 4 && /ed$/.test(t) && !/eed$/.test(t)) return t.slice(0, -2);
+    return t;
   }
 
   function uniq(arr) {
@@ -102,40 +163,63 @@
 
   // İki kelime ASR hatalarına toleranslı biçimde aynı mı?
   function tokMatch(a, b) {
-    if (a === b) return true;
+    if (a === b) return 2; // birebir
     const la = a.length, lb = b.length;
-    if (Math.min(la, lb) < 4 || Math.abs(la - lb) > 1) return false;
-    if (a.indexOf(b) === 0 || b.indexOf(a) === 0) return true;
-    if (Math.min(la, lb) >= 5) return editDistance(a, b, 1) <= 1;
-    return false;
+    if (Math.min(la, lb) < 3) return 0;
+    if (minStem(a, b)) return 1;
+    if (Math.min(la, lb) >= 4 && (a.indexOf(b) === 0 || b.indexOf(a) === 0)) return 1;
+    if (Math.min(la, lb) >= 4 && Math.abs(la - lb) <= 1 && editDistance(a, b, 1) <= 1) return 1;
+    if (Math.min(la, lb) >= 6 && Math.abs(la - lb) <= 2 && editDistance(a, b, 2) <= 2) return 1;
+    return 0;
+  }
+  function minStem(a, b) {
+    const sa = stem(a), sb = stem(b);
+    return sa === sb;
   }
 
-  // Duyulan kelimeler beklenen satırın BAŞINDAN ne kadarını karşılıyor?
-  // Aradaki "are/no/of" gibi görev kelimeleri atlanabilir; içerik kelimesi atlanamaz.
-  function prefixStats(q, exp) {
-    let ei = 0, matched = 0;
-    for (let qi = 0; qi < q.length && ei < exp.length; qi++) {
-      const qt = q[qi];
-      let found = -1;
-      for (let k = 0; k <= 2 && ei + k < exp.length; k++) {
-        if (tokMatch(qt, exp[ei + k])) { found = ei + k; break; }
+  // Oyun metnindeki etiketleri altyazı parçalarına böler.
+  // ~sl:...~ (zamanlı altyazı satırı), ~n~ (satır sonu), ~m~ (konuşmacı
+  // değişimi) ayrı parçalardır. ~tone~ / ~t~ gibi biçim etiketleri cleanText
+  // tarafından temizlenir.
+  // Bir parçayı cümle sonlarından böler. Yalnızca iki taraf da en az iki
+  // kelimeyse bölünür; "Mr. Smith" gibi kısaltmalar bir arada kalır.
+  const RE_SENT_END = /([.!?]+["'\u201d\u2019)]?)\s+(?=[A-Z0-9"\u201c\u2018\u00bf\u00a1])/g;
+  function splitSentences(t) {
+    const out = [];
+    let start = 0, m;
+    RE_SENT_END.lastIndex = 0;
+    while ((m = RE_SENT_END.exec(t))) {
+      const left = t.slice(start, m.index + m[1].length).trim();
+      const right = t.slice(m.index + m[0].length).trim();
+      if (tokens(left).length >= 3 && tokens(right).length >= 3) {
+        out.push(left);
+        start = m.index + m[0].length;
       }
-      if (found < 0) {
-        // Baştaki dolgu kelimesini ("so", "uh") yok say
-        if (matched === 0 && qi === 0 && STOP.has(qt)) continue;
-        break;
-      }
-      if (found > ei) {
-        let skipOk = true;
-        for (let s = ei; s < found; s++) {
-          if (!STOP.has(exp[s])) { skipOk = false; break; }
-        }
-        if (!skipOk) break;
-      }
-      matched++;
-      ei = found + 1;
     }
-    return { matched: matched, expConsumed: ei };
+    const rest = t.slice(start).trim();
+    if (rest) out.push(rest);
+    return out;
+  }
+
+  function splitCues(raw) {
+    const s = String(raw == null ? '' : raw);
+    const parts = s.split(/~sl:[^~]*~|~n~|~m~/g);
+    const out = [];
+    const seen = new Set();
+    for (let i = 0; i < parts.length; i++) {
+      const t = cleanText(parts[i]);
+      if (!/[a-z0-9]/i.test(t)) continue;
+      const sub = splitSentences(t);
+      for (let k = 0; k < sub.length; k++) {
+        // Aynı TSV satırındaki birebir yinelenen parçayı (ör. Camila Fuentes.)
+        // ikinci kez ekleme.
+        const sig = tokens(sub[k]).join(' ');
+        if (!sig || seen.has(sig)) continue;
+        seen.add(sig);
+        out.push(sub[k]);
+      }
+    }
+    return out;
   }
 
   function Matcher() {
@@ -143,27 +227,42 @@
     this.rowTable = [];
     this.tableKeys = [];
     this._tableId = new Map();
+    this.tableRows = [];
     this.postings = null;
     this.N = 0;
     this._vocab = null;
-    // sıralı sahne bağlamı
-    this.lastRow = -1;
-    this.lastAt = 0;
+    this._firstIndex = null;
+    this._stemTokens = null;
+    this._tokCache = [];
+    this._wCache = new Map();
+    this._neighCache = new Map();
+    // bağlam
+    this.lastTable = -1;
+    this.lastTableAt = 0;
     this.shown = new Map();        // row -> gösterim zamanı
     this.recentTables = new Map(); // tableId -> son görülme
+    this.lockRow = -1;             // kabul edilen satır: kalanı beklenir
+    this.lockE = 0;                // bu satırda eşleşmiş son E konumu + 1
+    this.lockAt = 0;
   }
 
   Matcher.prototype.add = function (tableKey, rawText) {
-    const display = cleanText(rawText);
-    if (!/[a-z0-9]/i.test(display)) return;
+    const cues = splitCues(rawText);
+    if (!cues.length) return;
     let tid = this._tableId.get(tableKey);
     if (tid === undefined) {
       tid = this.tableKeys.length;
       this.tableKeys.push(tableKey);
       this._tableId.set(tableKey, tid);
+      this.tableRows.push([]);
     }
-    this.texts.push(display);
-    this.rowTable.push(tid);
+    const rows = this.tableRows[tid];
+    for (let i = 0; i < cues.length; i++) {
+      const row = this.texts.length;
+      this.texts.push(cues[i]);
+      this.rowTable.push(tid);
+      rows.push(row);
+    }
   };
 
   Matcher.prototype.build = function () {
@@ -171,13 +270,30 @@
     this.N = this.texts.length;
     this.rowTable = Int32Array.from(this.rowTable);
     const postings = new Map();
+    const firstIndex = new Map();
+    const tokCache = new Array(this.N);
     for (let i = 0; i < this.N; i++) {
-      const ts = uniq(tokens(this.texts[i]));
+      const tk = tokens(this.texts[i]);
+      const w = new Float32Array(tk.length);
+      tokCache[i] = { toks: tk, w: w, totalW: 0 };
+      const ts = uniq(tk);
       for (let k = 0; k < ts.length; k++) {
         const t = ts[k];
         const a = postings.get(t);
         if (a === undefined) postings.set(t, [i]);
         else a.push(i);
+      }
+      if (tk.length) {
+        const f = tk[0];
+        const keys = [f];
+        const sf = stem(f);
+        if (sf !== f) keys.push(sf);
+        for (let k = 0; k < keys.length; k++) {
+          const key = keys[k];
+          const a = firstIndex.get(key);
+          if (a === undefined) firstIndex.set(key, [i]);
+          else a.push(i);
+        }
       }
     }
     // Büyük listeleri tipli diziye çevir (bellek tasarrufu).
@@ -185,7 +301,18 @@
       if (a.length >= 64) postings.set(t, Int32Array.from(a));
     }
     this.postings = postings;
+    this._firstIndex = firstIndex;
+    this._tokCache = tokCache;
     this._vocab = null;
+    // Kök -> sözlük kelimeleri (parties/party gibi çekim farkları için).
+    const stemTokens = new Map();
+    for (const t of postings.keys()) {
+      const s = stem(t);
+      let a = stemTokens.get(s);
+      if (!a) { a = []; stemTokens.set(s, a); }
+      a.push(t);
+    }
+    this._stemTokens = stemTokens;
     return this;
   };
 
@@ -195,6 +322,37 @@
     return Math.log(1 + this.N / (1 + df));
   };
 
+  Matcher.prototype._weight = function (tok) {
+    let w = this._wCache.get(tok);
+    if (w !== undefined) return w;
+    const p = this.postings && this.postings.get(tok);
+    const df = p ? p.length : 0;
+    const idf = Math.log(1 + this.N / (1 + df));
+    w = Math.min(1, 0.16 + idf / 9.5);
+    this._wCache.set(tok, w);
+    return w;
+  };
+
+  Matcher.prototype._rowData = function (r) {
+    const d = this._tokCache[r];
+    if (d && d.ready) return d;
+    return d;
+  };
+
+  // build sırasında token dizileri oluşturuldu ama ağırlıklar henüz yok;
+  // ilk kullanımda satır ağırlıklarını doldur.
+  function ensureWeights(m, d) {
+    if (d.ready) return;
+    let total = 0;
+    for (let i = 0; i < d.toks.length; i++) {
+      const w = m._weight(d.toks[i]);
+      d.w[i] = w;
+      total += w;
+    }
+    d.totalW = total;
+    d.ready = true;
+  }
+
   Matcher.prototype.tableName = function (key) {
     // s0842 -> story/0842, c0000 -> core/0000, m0001 -> minigame/0001
     const map = { s: 'story', c: 'core', m: 'minigame' };
@@ -202,8 +360,10 @@
     return g + '/' + key.slice(1);
   };
 
-  Matcher.prototype._neighbors = function (tok, maxDist, limit) {
+  Matcher.prototype._neighbors = function (tok, maxDist) {
     if (!this._vocab) this._vocab = Array.from(this.postings.keys());
+    const key = tok + '|' + maxDist;
+    if (this._neighCache.has(key)) return this._neighCache.get(key);
     const L = tok.length;
     const found = [];
     for (let i = 0; i < this._vocab.length; i++) {
@@ -211,325 +371,470 @@
       if (v === tok) continue;
       if (Math.abs(v.length - L) > maxDist) continue;
       const d = editDistance(tok, v, maxDist);
-      if (d <= maxDist) found.push({ tok: v, d: d, df: this.postings.get(v).length });
+      if (d <= maxDist) found.push(v);
+      if (found.length >= 8) break;
     }
-    found.sort(function (a, b) { return a.d - b.d || a.df - b.df; });
-    return found.slice(0, limit);
+    this._neighCache.set(key, found);
+    return found;
   };
 
-  // Sorgu kelimelerini indeks terimlerine açar. Kelime sözlükte yoksa veya
-  // nadir bir kelimeyse yazım yakınları düşük ağırlıkla eklenir.
-  Matcher.prototype._expand = function (qTokens) {
+  // Sorgu kelimelerinden aday satır kümesi çıkarır.
+  Matcher.prototype._candidates = function (Q, now) {
+    const cand = new Set();
+    const addRows = function (arr) {
+      if (!arr) return;
+      for (let i = 0; i < arr.length; i++) {
+        cand.add(arr[i]);
+        if (cand.size >= MAX_CANDIDATES) return;
+      }
+    };
+    const activeFresh = this.lastTable >= 0 && now - this.lastTableAt <= TABLE_TTL;
+    if (activeFresh) {
+      const rows = this.tableRows[this.lastTable];
+      if (rows && rows.length <= 3000) addRows(rows);
+    }
     const seen = new Set();
-    const terms = new Map(); // terim -> en yüksek ağırlık (satır puanlaması için tüm kelimeler)
-    const search = [];      // global ters indeks adayları için {tok, w, idf, df}
-    const commonTerms = []; // aday sıralamasını iyileştirmek için yaygın ama çok da uçuk olmayan kelimeler
-    const fallbackTokens = [];
-    let totalMass = 0;
-    for (let i = 0; i < qTokens.length; i++) {
-      const t = qTokens[i];
+    const list = [];
+    for (let i = 0; i < Q.length; i++) {
+      const t = Q[i];
       if (seen.has(t)) continue;
       seen.add(t);
       const p = this.postings.get(t);
       const df = p ? p.length : 0;
-      const cands = [];
-      let mass = 0, hasExact = false;
-      if (df > 0) {
-        const idf = Math.log(1 + this.N / (1 + df));
-        const c = { tok: t, w: 1, idf: idf, df: df };
-        cands.push(c);
-        mass = idf; // birebir eşleşme varsa kavram kütlesi odur
-        hasExact = true;
-        if (df <= MAX_DF) search.push(c);
-        else {
-          fallbackTokens.push(c);
-          if (df <= 45000) commonTerms.push(c);
-        }
-      }
-      // Sözlükte olmayan veya nadir kelimelerde yazım yakınları
-      if (t.length >= 4 && (df === 0 || (df > 0 && df <= FUZZY_DF))) {
-        const maxDist = df === 0 ? (t.length >= 8 ? 2 : 1) : (t.length >= 5 ? 2 : 1);
-        const neigh = this._neighbors(t, maxDist, 3);
-        for (let k = 0; k < neigh.length; k++) {
-          const n = neigh[k];
-          if (n.df > MAX_DF) continue;
-          const w = n.d === 1 ? 0.72 : 0.52;
-          const c = { tok: n.tok, w: w, idf: Math.log(1 + this.N / (1 + n.df)), df: n.df };
-          cands.push(c);
-          search.push(c);
-          if (!hasExact && c.w * c.idf > mass) mass = c.w * c.idf;
-        }
-      }
-      if (!cands.length) continue;
-      for (let k = 0; k < cands.length; k++) {
-        const c = cands[k];
-        const old = terms.get(c.tok);
-        if (old === undefined || old < c.w) terms.set(c.tok, c.w);
-      }
-      totalMass += mass;
+      list.push({ t: t, df: df });
     }
-    // Hiç nadir kelime yoksa (ör. "What it do, what it do?") yaygın kelimelerin
-    // en seyrek olanlarıyla aday toplanır; sıralı sahnede zaten pencere taranır.
-    let seedTerms = search;
-    if (!seedTerms.length && fallbackTokens.length) {
-      seedTerms = fallbackTokens.filter(function (c) { return c.df <= 60000; });
-      if (!seedTerms.length) {
-        let min = fallbackTokens[0];
-        for (let i = 1; i < fallbackTokens.length; i++) if (fallbackTokens[i].df < min.df) min = fallbackTokens[i];
-        seedTerms = [min];
+    list.sort(function (a, b) { return a.df - b.df; });
+
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i].t;
+      // Kök ve yakın yazım varyantları
+      const variants = [];
+      const st = stem(t);
+      const sameStem = this._stemTokens.get(st);
+      if (sameStem) {
+        for (let k = 0; k < sameStem.length && k < 24; k++) variants.push(sameStem[k]);
       }
-      commonTerms.length = 0; // bunlar zaten seed olarak eklendi
+      if (variants.indexOf(t) < 0) variants.push(t);
+      const dfT = (this.postings.get(t) || []).length;
+      if (dfT === 0 && t.length >= 4) {
+        const nb = this._neighbors(t, t.length >= 8 ? 2 : 1);
+        for (let k = 0; k < nb.length; k++) variants.push(nb[k]);
+      }
+      for (let vi = 0; vi < variants.length; vi++) {
+        const v = variants[vi];
+        addRows(this._firstIndex.get(v));
+        const pv = this.postings.get(v);
+        if (pv && pv.length <= POSTING_MAX) addRows(pv);
+        if (cand.size >= MAX_CANDIDATES) break;
+      }
+      if (cand.size >= MAX_CANDIDATES) break;
     }
-    return { terms: terms, seedTerms: seedTerms, commonTerms: commonTerms, totalMass: totalMass };
+    return cand;
   };
 
-  Matcher.prototype._isShown = function (row, now) {
-    const t = this.shown.get(row);
-    return t !== undefined && now - t < REPEAT_TTL;
-  };
+  function isStopTok(t) { return STOP.has(t); }
 
-  Matcher.prototype._searchTokens = function (qTokens, now) {
-    if (!this.N) return null;
-    const exp = this._expand(qTokens);
-    if (!exp.totalMass) return null;
-
-    // Ters indeksten aday toplama
-    const hits = new Map();
-    for (const c of exp.seedTerms) {
-      const p = this.postings.get(c.tok);
-      // Bulanık (yazım yakını) adaylar sıralamada birebir eşleşmelerin önüne geçmesin.
-      const w = c.w === 1 ? 1 : c.w * c.w;
-      const v = w * c.idf;
-      for (let k = 0; k < p.length; k++) {
-        const r = p[k];
-        hits.set(r, (hits.get(r) || 0) + v);
-      }
+  // Q penceresini E satırına sıralı hizalar. Q'nun tamamı ya da E'nin tamamı
+  // tüketilen en iyi sınır bulunur; ASR'nin atladığı/yanlış duyduğu kelimeler
+  // sınırlı cezayla köprülenir.
+  function alignCue(m, Q, WQ, s, n, E, EW) {
+    const mm = E.length;
+    if (n <= 0 || mm <= 0) return null;
+    const cols = mm + 1;
+    const size = (n + 1) * cols;
+    const dp = new Float64Array(size);
+    const ch = new Uint8Array(size);
+    // ilk sıra: beklenen satırın başındaki kelimeleri atlama
+    for (let j = 1; j <= mm; j++) {
+      const et = E[j - 1];
+      const pen = (isStopTok(et) ? 0.18 : 0.58) * EW[j - 1];
+      dp[j] = dp[j - 1] - pen;
+      ch[j] = 3;
     }
-    // Yaygın sorgu kelimeleri yeni aday eklemez; yalnızca mevcut adayları
-    // (hepsi o kelimeyi içeriyorsa) gerçekten içerenleri öne çıkarır.
-    if (exp.commonTerms.length && hits.size && exp.seedTerms !== exp.commonTerms) {
-      for (let ci = 0; ci < exp.commonTerms.length; ci++) {
-        const c = exp.commonTerms[ci];
-        const p = this.postings.get(c.tok);
-        const v = c.w * c.idf;
-        for (let k = 0; k < p.length; k++) {
-          const r = p[k];
-          const old = hits.get(r);
-          if (old !== undefined) hits.set(r, old + v);
+    for (let i = 1; i <= n; i++) {
+      const qt = Q[s + i - 1];
+      const qw = WQ[s + i - 1];
+      const penQ = (isStopTok(qt) ? 0.14 : 0.5) * qw;
+      dp[i * cols] = dp[(i - 1) * cols] - penQ;
+      ch[i * cols] = 2;
+      for (let j = 1; j <= mm; j++) {
+        const et = E[j - 1];
+        const ew = EW[j - 1];
+        const cost = tokMatch(qt, et);
+        let best = -1e9, choice = 0;
+        if (cost) {
+          const rew = qw * (cost === 2 ? 1 : 0.82);
+          best = dp[(i - 1) * cols + j - 1] + rew;
+          choice = 1;
         }
+        const skipQ = dp[(i - 1) * cols + j] - penQ;
+        if (skipQ > best) { best = skipQ; choice = 2; }
+        const skipE = dp[i * cols + j - 1] - (isStopTok(et) ? 0.18 : 0.58) * ew;
+        if (skipE > best) { best = skipE; choice = 3; }
+        dp[i * cols + j] = best;
+        ch[i * cols + j] = choice;
       }
     }
-    let ranked = Array.from(hits);
-    ranked.sort(function (a, b) { return b[1] - a[1]; });
-    const rows = new Set();
-    // İlk 160 aday her zaman değerlendirilir. İlk 160'ın sonundaki puanla
-    // eşit olan (berabere kalan) adaylar da değerlendirilir; aksi halde
-    // "I dunno." / "That good?" gibi kısa satırlar sıralamada 160 dışında
-    // kalıp bulunamıyordu. Çok büyük eşitlik gruplarına karşı üst sınır var.
-    const BASE_LIMIT = 160;
-    const MAX_EVAL = 3000;
-    const cutoff = ranked.length > BASE_LIMIT ? ranked[BASE_LIMIT - 1][1] : -Infinity;
-    let evaluated = 0;
-    for (let i = 0; i < ranked.length; i++) {
-      const w = ranked[i][1];
-      if (evaluated >= BASE_LIMIT && w < cutoff) break;
-      if (evaluated >= MAX_EVAL) break;
-      const r = ranked[i][0];
-      if (this._isShown(r, now)) continue;
-      rows.add(r);
-      evaluated++;
+    // İki sınır: sorgunun tamamı tüketildi (kısmi satır olabilir) veya
+    // beklenen satırın tamamı tüketildi (sorgunun devamı sonraki satır olabilir).
+    let jA = 0, scoreA = -1e9;
+    for (let j = 0; j <= mm; j++) {
+      const v = dp[n * cols + j];
+      if (v > scoreA) { scoreA = v; jA = j; }
     }
-
-    // Sıralı sahne penceresi (ters indeksten bağımsız)
-    const seqInfo = new Map();
-    const ctxFresh = this.lastRow >= 0 && now - this.lastAt <= SEQ_TTL;
-    if (ctxFresh) {
-      const base = this.lastRow, tid = this.rowTable[base];
-      const end = Math.min(this.N - 1, base + SEQ_WINDOW);
-      for (let j = base + 1; j <= end; j++) {
-        if (this.rowTable[j] !== tid) break;
-        if (this._isShown(j, now)) continue;
-        rows.add(j);
-        seqInfo.set(j, j - base);
-      }
+    let iB = 0, scoreB = -1e9;
+    for (let i = 0; i <= n; i++) {
+      const v = dp[i * cols + mm];
+      if (v > scoreB) { scoreB = v; iB = i; }
     }
+    let endI, endJ;
+    if (scoreB > scoreA + 1e-9) { endI = iB; endJ = mm; }
+    else { endI = n; endJ = jA; }
 
-    let best = null;
-    for (const r of rows) {
-      const ts = uniq(tokens(this.texts[r]));
-      let matched = 0, rowMass = 0, matchedTokens = 0, distinctContent = 0, maxIdf = 0;
-      for (let k = 0; k < ts.length; k++) {
-        const t = ts[k];
-        const idf = this.idf(t);
-        rowMass += idf;
-        const cw = exp.terms.get(t);
-        if (cw !== undefined) {
-          matched += cw * idf;
-          matchedTokens++;
-          if (!STOP.has(t)) {
-            distinctContent++;
-            if (idf > maxIdf) maxIdf = idf;
-          }
+    // Geri izleme
+    let i = endI, j = endJ;
+    let matchedQWeight = 0, matchedEW = 0, matchedCount = 0, strongCount = 0;
+    let matchedContentCount = 0, matchedContentWeight = 0, exactCount = 0;
+    let skippedQStopWeight = 0, skippedQContentWeight = 0;
+    let leadStopWeight = 0, leadContentWeight = 0;
+    let skippedEContentWeight = 0;
+    let lastMatchedQAbs = -1, lastMatchedE = -1, firstMatchedE = -1;
+    let seenMatch = false;
+    while (i > 0 || j > 0) {
+      const c = ch[i * cols + j];
+      if (c === 1) {
+        const qi = s + i - 1;
+        const ej = j - 1;
+        matchedQWeight += WQ[qi];
+        matchedEW += EW[ej];
+        matchedCount++;
+        if (!isStopTok(Q[qi])) { matchedContentCount++; matchedContentWeight += WQ[qi]; }
+        if (tokMatch(Q[qi], E[ej]) === 2) exactCount++;
+        if (EW[ej] >= 0.78) strongCount++;
+        if (!seenMatch) { seenMatch = true; lastMatchedQAbs = qi; lastMatchedE = ej; }
+        firstMatchedE = ej;
+        i--; j--;
+      } else if (c === 2) {
+        const qi = s + i - 1;
+        const qt = Q[qi];
+        // Son eşleşmeden sonraki sorgu kelimeleri sonraki satıra ait olabilir;
+        // sorgu kapsamı hesabına katma.
+        if (seenMatch) {
+          if (isStopTok(qt)) skippedQStopWeight += WQ[qi];
+          else skippedQContentWeight += WQ[qi];
+        } else if (isStopTok(qt)) {
+          leadStopWeight += WQ[qi];
+        } else {
+          leadContentWeight += WQ[qi];
         }
-      }
-      if (!matched) continue;
-      const coverage = Math.min(1, matched / exp.totalMass);
-      const precision = rowMass > 0 ? Math.min(1, matched / rowMass) : 0;
-      const base = 0.62 * coverage + 0.38 * precision;
-
-      const off = seqInfo.get(r) || 0;
-      let eligible;
-      if (off) {
-        eligible = base >= SEQ_MIN;
+        i--;
       } else {
-        eligible = base >= GLOBAL_MIN && (
-          distinctContent >= 2 ||
-          (distinctContent >= 1 && maxIdf >= CONTENT_IDF_SINGLE) ||
-          (matchedTokens >= 3 && base >= 0.85) ||
-          (matchedTokens >= 2 && base >= 0.98)
-        );
-      }
-      if (!eligible) continue;
-
-      let bonus = 0;
-      if (off) bonus = 0.16 * Math.pow(0.94, off - 1);
-      else if (ctxFresh) {
-        const tid = this.rowTable[r];
-        const seen = this.recentTables.get(tid);
-        if (seen !== undefined && now - seen <= 120000) bonus = 0.03;
-      }
-      const score = base + bonus;
-      if (!best || score > best.score ||
-          (score === best.score && (base > best.base || (base === best.base && off && off < best.seq)))) {
-        best = {
-          row: r,
-          score: score,
-          base: base,
-          coverage: coverage,
-          precision: precision,
-          seq: off,
-          table: this.tableKeys[this.rowTable[r]]
-        };
+        const et = E[j - 1];
+        if (!isStopTok(et)) skippedEContentWeight += EW[j - 1];
+        j--;
       }
     }
-    return best;
+    if (!matchedCount) return null;
+
+    let ePrefixContentWeight = 0;
+    for (let k = 0; k < firstMatchedE; k++) {
+      if (!isStopTok(E[k])) ePrefixContentWeight += EW[k];
+    }
+    const qDenom = matchedQWeight + skippedQContentWeight + 0.15 * skippedQStopWeight;
+    const qCov = qDenom > 0 ? matchedQWeight / qDenom : 0;
+    let totalEW = 0;
+    for (let k = 0; k < mm; k++) totalEW += EW[k];
+    const eCov = totalEW > 0 ? matchedEW / totalEW : 0;
+    const fullEnd = endJ === mm;
+    const prefixGood = ePrefixContentWeight <= 0.01;
+
+    return {
+      matchedQWeight: matchedQWeight,
+      matchedEW: matchedEW,
+      matchedCount: matchedCount,
+      matchedContentCount: matchedContentCount,
+      matchedContentWeight: matchedContentWeight,
+      exactCount: exactCount,
+      strongCount: strongCount,
+      qCov: qCov,
+      eCov: eCov,
+      fullEnd: fullEnd,
+      prefixGood: prefixGood,
+      ePrefixContentWeight: ePrefixContentWeight,
+      skippedEContentWeight: skippedEContentWeight,
+      skippedQContentWeight: skippedQContentWeight,
+      leadStopWeight: leadStopWeight,
+      leadContentWeight: leadContentWeight,
+      firstMatchedE: firstMatchedE,
+      lastMatchedQAbs: lastMatchedQAbs,
+      lastMatchedE: lastMatchedE
+    };
+  }
+
+  // Adayın gösterilebilir olup olmadığına karar verir. Amaç: cümlenin başı
+  // duyulduğunda tam satırı göstermek, ama tek bir yaygın kelimeyle yanlış
+  // satıra atlamamak. Ağırlıklar veri setinin büyüklüğüne göre değiştiği için
+  // eşikler ham ağırlık yerine kelime sayısı/kapsama üzerinden kurulur.
+  function eligible(r) {
+    if (!r || r.matchedCount < 1) return false;
+    if (r.qCov < 0.42) return false;
+    if (r.eCov < 0.16) return false;
+    if (!r.prefixGood && r.eCov < 0.42) return false;
+    const mc = r.matchedCount, cc = r.matchedContentCount;
+    const sig = r.sig || '';
+    if (mc === 1) {
+      if (cc < 1) return false; // tek başına "you", "the" gibi kelimeler yetmez
+      const firstLen = (sig.split(' ')[0] || '').length;
+      const strongSingle = r.strongCount >= 1 && r.matchedQWeight >= 0.5 && r.qCov >= 0.6;
+      const singleExact = r.fullEnd && r.qCov >= 0.85 && r.eCov >= 0.85 && firstLen >= 3;
+      // Cümlenin ilk kelimesi uzun ve birebir duyulduysa (ör. "Donnie")
+      // oyun altyazısı gibi tam satırı göstermek için yeterlidir.
+      const prefixExact = r.prefixGood && r.qCov >= 0.85 && r.exactCount >= 1 && firstLen >= 5;
+      if (!(strongSingle || singleExact || prefixExact)) return false;
+      if (firstLen < 5 && !r.fullEnd) return false;
+      return true;
+    }
+    if (mc === 2) {
+      if (cc < 1 && !(r.fullEnd && r.qCov >= 0.85 && r.eCov >= 0.85)) return false;
+      if (r.qCov < 0.6) return false;
+      return true;
+    }
+    // 3+ kelime: en az bir içerik kelimesi ya da cümlenin tamamına yakını.
+    if (cc < 1 && !(r.fullEnd && r.qCov >= 0.85)) return false;
+    return true;
+  }
+
+  Matcher.prototype._evaluate = function (Q, WQ, s, n, cand, now, leadPenalty) {
+    const list = [];
+    const activeFresh = this.lastTable >= 0 && now - this.lastTableAt <= TABLE_TTL;
+    const activeTid = activeFresh ? this.lastTable : -1;
+    for (const r of cand) {
+      const d = this._rowData(r);
+      if (!d || !d.toks.length) continue;
+      ensureWeights(this, d);
+      const a = alignCue(this, Q, WQ, s, n, d.toks, d.w);
+      if (!a) continue;
+      const tid = this.rowTable[r];
+      const sig = d.toks.join(' ');
+      const res = a;
+      res.row = r;
+      res.table = tid;
+      res.sig = sig;
+      if (!eligible(res)) continue;
+
+      let tableBonus = 0;
+      if (activeTid >= 0) {
+        if (tid === activeTid) tableBonus = TABLE_BONUS;
+        else {
+          const seen = this.recentTables.get(tid);
+          if (seen !== undefined && now - seen <= TABLE_TTL) tableBonus = RECENT_BONUS;
+        }
+      }
+      res.inContext = activeTid >= 0 && tid === activeTid;
+      const shownAt = this.shown.get(r);
+      const repeatPen = (shownAt !== undefined && now - shownAt < REPEAT_TTL) ? REPEAT_PENALTY : 0;
+      // Cümlenin başındaki kelimeleri atlayan aday, o sözün başka bir satıra
+      // ait olma ihtimali yüksek olduğundan belirgin şekilde geriye düşer.
+      // Böylece tek bir SR sonucunda birden çok altyazı satırı varsa en
+      // baştaki satır gösterilir; kalanı tüketilip yeniden aranır.
+      let rank = res.matchedQWeight * 0.85 + res.qCov * 0.9 + res.eCov * 1.1 +
+        (res.fullEnd ? 0.3 : 0) + (res.prefixGood ? 0.15 : 0) -
+        res.ePrefixContentWeight * 0.15 - res.leadContentWeight * 1.15 -
+        res.leadStopWeight * 0.06 - leadPenalty + tableBonus - repeatPen;
+      res.rank = rank;
+      res.qEnd = s + res.lastMatchedQAbs + 1;
+      list.push(res);
+    }
+    return list;
   };
 
-  // Ana arama. Metin, önceki cümlelerle birikmiş olabileceğinden önce tamamı
-  // denenir; iyi bir eşleşme yoksa son kelimelere doğru daraltılır.
+  function sameDisplay(a, b) { return a.sig === b.sig; }
+
+  // "Change of plan." / "Change of plans." gibi yalnızca son kelimesi çekim
+  // farkıyla ayrılan satırlar aynı altyazı sayılır.
+  function nearSame(a, b) {
+    const x = a.sig.split(' '), y = b.sig.split(' ');
+    const n = Math.min(x.length, y.length);
+    if (n < 2 || Math.abs(x.length - y.length) > 1) return false;
+    for (let i = 0; i < n - 1; i++) if (x[i] !== y[i]) return false;
+    return stem(x[n - 1]) === stem(y[n - 1]);
+  }
+
+  function decide(list) {
+    if (!list.length) return null;
+    list.sort(function (a, b) { return b.rank - a.rank || a.row - b.row; });
+    const top = list[0];
+    for (let i = 1; i < list.length; i++) {
+      const o = list[i];
+      if (sameDisplay(top, o) || nearSame(top, o)) continue;
+      // İki farklı satır aynı duyulan sözü eşit derecede açıklıyorsa bekle.
+      const topStrongFull = top.fullEnd && top.qCov >= 0.82;
+      const oStrongFull = o.fullEnd && o.qCov >= 0.82;
+      if (topStrongFull && !oStrongFull) {
+        if (o.rank > top.rank - AMBIG_MARGIN && o.matchedQWeight >= top.matchedQWeight - 0.15 && o.qCov >= top.qCov - 0.1) {
+          return null;
+        }
+        continue;
+      }
+      if (topStrongFull && oStrongFull) {
+        // Yalnızca iki satır da sorguyu benzer ölçüde açıklıyorsa belirsiz say.
+        if (o.rank > top.rank - AMBIG_MARGIN &&
+            o.matchedQWeight >= top.matchedQWeight - 0.2 &&
+            o.qCov >= top.qCov - 0.15) return null;
+        continue;
+      }
+      if (!topStrongFull) {
+        if (o.qCov >= top.qCov - 0.12 && o.matchedQWeight >= top.matchedQWeight - 0.28) return null;
+        if (o.rank > top.rank - AMBIG_MARGIN) return null;
+      }
+    }
+    return top;
+  }
+
+  // Kabul edilen satırın kalanını, gelen konuşmanın başlangıcıyla eşleştirir.
+  // Böylece uzun bir satırın yalnızca başı duyulduğunda satır ekranda kalır ve
+  // kalan kelimeler başka kısa satırlarla karıştırılmadan tüketilir.
+  Matcher.prototype._continueLock = function (Q, WQ, now) {
+    if (this.lockRow < 0) return null;
+    if (now - this.lockAt > LOCK_TTL) { this.lockRow = -1; return null; }
+    const r = this.lockRow;
+    const d = this._tokCache[r];
+    if (!d) { this.lockRow = -1; return null; }
+    ensureWeights(this, d);
+    const ePos = this.lockE;
+    if (ePos >= d.toks.length) { this.lockRow = -1; return null; }
+    const E = d.toks.slice(ePos), EW = d.w.slice(ePos);
+    const a = alignCue(this, Q, WQ, 0, Q.length, E, EW);
+    if (!a) return null;
+    a.sig = d.toks.join(' ');
+    if (!eligible(a)) return null;
+    if (a.leadContentWeight > 0.4) return null;
+    a.row = r; a.table = this.rowTable[r];
+    a.inContext = true;
+    a.rank = 99;
+    a.qEnd = a.lastMatchedQAbs + 1;
+    a.cont = true;
+    a.lockE = ePos + a.lastMatchedE + 1;
+    return a;
+  };
+
   Matcher.prototype.find = function (query, now) {
     now = now || Date.now();
-    let toks = tokens(query);
-    if (toks.length > 36) toks = toks.slice(-36);
-    if (!toks.length) return null;
-
-    let best = this._searchTokens(toks, now);
-    if (best && best.base >= 0.8) return this._finish(best);
-    if (toks.length > 5) {
-      const sizes = [12, 8, 5];
-      for (let i = 0; i < sizes.length; i++) {
-        const k = Math.min(sizes[i], toks.length - 1);
-        if (k < 1) continue;
-        const b = this._searchTokens(toks.slice(-k), now);
-        if (b && (!best || b.score > best.score + 0.02)) best = b;
-      }
+    let Q = tokens(query);
+    if (!Q.length) return null;
+    if (Q.length > 80) {
+      // Çok uzun birikmiş tamponda son 80 kelimeye bak.
+      Q = Q.slice(Q.length - 80);
     }
-    return best ? this._finish(best) : null;
+    const WQ = new Float32Array(Q.length);
+    for (let i = 0; i < Q.length; i++) WQ[i] = this._weight(Q[i]);
+    const locked = this._continueLock(Q, WQ, now);
+    if (locked) return this._finish(locked, Q);
+    const cand = this._candidates(Q, now);
+    if (!cand.size) return null;
+
+    // 1) Tam sorgu penceresi
+    let list = this._evaluate(Q, WQ, 0, Q.length, cand, now, 0);
+    let best = decide(list);
+    if (best) return this._finish(best, Q);
+    if (list.length) return null; // belirsiz: daha fazla kelime bekle
+
+    // 2) Sorgunun başındaki eski/artık kelimeleri atıp son pencerelere bak
+    if (Q.length > 5) {
+      const lens = [12, 8, 5];
+      let prefW = 0, prefContentW = 0;
+      const starts = [];
+      for (let k = 0; k < lens.length; k++) {
+        const st = Q.length - Math.min(lens[k], Q.length - 1);
+        if (st > 0 && starts.indexOf(st) < 0) starts.push(st);
+      }
+      starts.sort(function (a, b) { return a - b; });
+      let lastFilled = 0;
+      let bestTail = null;
+      for (let si = 0; si < starts.length; si++) {
+        const st = starts[si];
+        while (lastFilled < st) {
+          const t = Q[lastFilled], w = WQ[lastFilled];
+          prefW += w;
+          if (!isStopTok(t)) prefContentW += w;
+          lastFilled++;
+        }
+        const leadPenalty = prefContentW * 0.12 + (prefW - prefContentW) * 0.02;
+        const tl = this._evaluate(Q, WQ, st, Q.length - st, cand, now, leadPenalty);
+        const b = decide(tl);
+        if (b && (!bestTail || b.rank > bestTail.rank)) bestTail = b;
+      }
+      if (bestTail) return this._finish(bestTail, Q);
+    }
+    return null;
   };
 
-  Matcher.prototype._finish = function (b) {
+  Matcher.prototype._finish = function (b, Q) {
+    const complete = Math.min(1, b.qCov * 0.5 + b.eCov * 0.5);
     b.text = this.texts[b.row];
-    b.tableName = this.tableName(b.table);
+    b.tableName = this.tableName(this.tableKeys[b.table]);
+    b.score = b.rank;
+    b.base = complete;
+    b.coverage = b.qCov;
+    b.precision = b.eCov;
+    b.consume = b.qEnd;
+    b.content = b.matchedContentCount;
+    b.count = b.matchedCount;
+    // Güçlü eşleşme: cümlenin devamını tüketebilecek kadar kanıt var.
+    b.strong = !!b.cont || (b.count >= 3 && b.content >= 1) ||
+      (b.count >= 2 && b.content >= 2 && b.base >= 0.85);
+    // Gösterim: güçlü eşleşmeler her zaman; zayıflar yalnızca aktif sahne
+    // tablosundan ve en az iki anlamlı kelimeyle.
+    b.show = b.strong || (!!b.inContext && b.count >= 2 &&
+      (b.content >= 1 || (b.fullEnd && b.eCov >= 0.85)));
+    if (!b.cont) b.lockE = b.lastMatchedE + 1;
+    b.seq = 0;
     return b;
   };
 
-  // Seçilen satırı bağlama işle: sıradaki satırlar artık aday olur.
+  // Seçilen satırı bağlama işle: tablo bağlamı güncellenir.
   Matcher.prototype.commit = function (hit, now) {
     now = now || Date.now();
     const r = hit.row;
+    const tid = this.rowTable[r];
     this.shown.set(r, now);
-    this.lastRow = r;
-    this.lastAt = now;
-    this.recentTables.set(this.rowTable[r], now);
-    if (this.shown.size > 64) {
+    this.lastTable = tid;
+    this.lastTableAt = now;
+    this.recentTables.set(tid, now);
+    // Yalnızca yeterince kanıtlı ve yarıda kalmış satırlarda devam kilidi kur.
+    // Farklı bir satır kabul edildiyse eski kilit geçersizdir.
+    if (hit.row !== this.lockRow) {
+      if (!hit.fullEnd && hit.count >= 2 && hit.content >= 1) {
+        this.lockRow = r;
+        this.lockE = hit.lockE !== undefined ? hit.lockE : hit.lastMatchedE + 1;
+        this.lockAt = now;
+      } else {
+        this.lockRow = -1;
+      }
+    } else if (hit.fullEnd) {
+      this.lockRow = -1;
+    } else {
+      this.lockE = hit.lockE !== undefined ? hit.lockE : hit.lastMatchedE + 1;
+      this.lockAt = now;
+    }
+    if (this.shown.size > 96) {
       for (const [row, t] of this.shown) {
         if (now - t > REPEAT_TTL) this.shown.delete(row);
       }
     }
   };
 
-  // Takip modu: bir satır bulunduktan sonra sahnenin sıradaki satırları
-  // bilinir. Duyulan cümlenin başlangıcı beklenen satırla eşleştiği anda
-  // (tam cümleyi beklemeden) o satıra atlanır; metin her zaman senaryodaki
-  // tam satırdır. Aynı anda birkaç satır ileriye bakılır (atlanan satır olursa).
-  // Dönüş: { status: 'advance', hit } | { status: 'ignore' } |
-  //        { status: 'no_match' } | { status: 'clear' }
-  Matcher.prototype.followStep = function (query, now, fromRow) {
-    const base = (typeof fromRow === 'number' && fromRow >= 0 && fromRow < this.N) ? fromRow : this.lastRow;
-    if (base < 0 || base >= this.N) return { status: 'clear' };
-    const q = tokens(query);
-    if (!q.length) return { status: 'ignore' };
-
-    const ahead = this.nextRows(base, FOLLOW_AHEAD);
-    let best = null, bestScore = -Infinity, bestMatched = 0;
-    for (let i = 0; i < ahead.length; i++) {
-      const r = ahead[i].row;
-      const k = i + 1;
-      const exp = tokens(this.texts[r]);
-      if (!exp.length) continue;
-      const st = prefixStats(q, exp);
-      // İlk sıradaki satırda genellikle 2 kelime yeter; ilk kelime ayırt edici
-      // bir içerik kelimesiyse (uzun/nadir) tek başına da ilerletir. İleriye
-      // atladıkça daha fazla kelime duyulmuş olması gerekir.
-      let need;
-      if (k === 1) {
-        const first = exp[0];
-        const distinctive = !STOP.has(first) && (first.length >= 6 || this.idf(first) >= 6);
-        need = distinctive ? 1 : Math.min(2, exp.length);
-      } else if (k <= 4) need = 2;
-      else if (k <= 8) need = 3;
-      else need = 4;
-      if (exp.length < need) need = exp.length;
-      // Birden fazla satır atlarken tek kelimelik kısa satırlar yanlış
-      // tetiklenebilir; en az iki kelimelik satırları değerlendir.
-      if (k > 1 && exp.length < 2) continue;
-      if (st.matched < need) continue;
-      const sc = st.matched - 0.2 * (k - 1);
-      if (sc > bestScore) { bestScore = sc; best = { row: r, k: k }; bestMatched = st.matched; }
-    }
-
-    // Şu an ekranda olan satırın devamı / yankısı mı? Sorgu mevcut satırın
-    // başıyla daha güçlü eşleşiyorsa (ya da eşitse ve satırlar birebir aynı
-    // değilse) ilerlemek için henüz erken demektir.
-    const cur = tokens(this.texts[base]);
-    const curSt = prefixStats(q, cur);
-    if (best && curSt.matched >= 1) {
-      if (curSt.matched > bestMatched) best = null;
-      else if (curSt.matched === bestMatched) {
-        const bt = tokens(this.texts[best.row]);
-        const sameLine = bt.join(' ') === cur.join(' ');
-        const fullyCovered = curSt.matched >= cur.length && bestMatched >= bt.length;
-        // Birebir aynı satır yalnızca hemen sıradaki satırsa ilerletilebilir;
-        // daha ilerideki kopya, mevcut satırın yankısı olabilir.
-        if (!(sameLine && best.k === 1 && fullyCovered)) best = null;
-      }
-    }
-
-    if (best) {
-      const bonus = 0.16 * Math.pow(0.94, best.k - 1);
-      const b = {
-        row: best.row, score: 1 + bonus, base: 1, coverage: 1, precision: 1,
-        seq: best.k, table: this.tableKeys[this.rowTable[best.row]], follow: true
-      };
-      return { status: 'advance', hit: this._finish(b) };
-    }
-
-    if (curSt.matched >= 1) return { status: 'ignore' };
-    if (!ahead.length) return { status: 'clear' }; // tablo bitti: yeni sahne global aranabilir
-    return { status: 'no_match' };
+  Matcher.prototype.resetContext = function () {
+    this.lastTable = -1;
+    this.lastTableAt = 0;
+    this.shown.clear();
+    this.recentTables.clear();
+    this.lockRow = -1; this.lockE = 0; this.lockAt = 0;
   };
 
   // Eşleşen satırdan sonra aynı tablodaki diyalog satırları (önçeviri için).
+  // Tablo sırası kronolojik olmadığından bu yalnızca ihtimale dayalı bir
+  // önçeviri listesidir.
   Matcher.prototype.nextRows = function (row, count) {
     const out = [];
     if (row < 0 || row >= this.N) return out;
@@ -542,6 +847,25 @@
     return out;
   };
 
+  // Sorgunun ilk kToken kelimesini ham metinden tıraşlar (çok satırlı SR
+  // sonucunun kalanını sonraki satır için kullanmak üzere).
+  function consumeTokens(raw, kTokens) {
+    if (!raw) return '';
+    if (kTokens <= 0) return raw;
+    const s = String(raw);
+    const re = /\S+/g;
+    let m, used = 0;
+    while ((m = re.exec(s))) {
+      const w = tokens(m[0]);
+      if (!w.length) continue;
+      used += w.length;
+      if (used >= kTokens) return s.slice(m.index + m[0].length).trim();
+    }
+    return '';
+  }
+  Matcher.prototype.consumeTokens = consumeTokens;
+  Matcher.consumeTokens = consumeTokens;
+
   // Satırın temizlenmiş metni (test/araçlar için)
   Matcher.prototype.get = function (row) {
     return row >= 0 && row < this.N ? this.texts[row] : null;
@@ -549,8 +873,9 @@
 
   Matcher.cleanText = cleanText;
   Matcher.tokens = tokens;
+  Matcher.splitCues = splitCues;
   Matcher.editDistance = editDistance;
-  Matcher.FOLLOW_AHEAD = FOLLOW_AHEAD;
-  Matcher.FOLLOW_TTL = FOLLOW_TTL;
+  Matcher.tokMatch = tokMatch;
+  Matcher.stem = stem;
   return Matcher;
 });
