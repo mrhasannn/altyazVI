@@ -3,177 +3,962 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Canlı Türkçe altyazı</title>
+<title>Canlı Türkçe Altyazı — altyazVI</title>
 <style>
-:root{color-scheme:dark;--bg:#14101f;--panel:#221b33;--text:#f7f4ff;--dim:#a99fc2;--sub:#ffe27a}
+:root{
+  color-scheme:dark;
+  --bg:#100d19; --bg2:#191428; --panel:#211a35; --panel2:#2b2245;
+  --line:#40345f; --text:#f7f4ff; --dim:#a99fc2; --sub:#ffe27a;
+  --ok:#6ee7a8; --warn:#ffb86b; --err:#ff7b8a; --busy:#8fb8ff;
+  --radius:14px;
+}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 system-ui,sans-serif;min-height:100dvh;display:flex;flex-direction:column;padding:14px;gap:10px}
-button,input{font:inherit;color:var(--text);background:var(--panel);border:1px solid #453a63;border-radius:8px;padding:10px}
-input{width:100%}
-#go{background:var(--sub);color:#14101f;font-weight:700;padding:16px}
-main{flex:1;display:flex;flex-direction:column;justify-content:flex-end;text-align:center;gap:10px}
-#old{color:var(--dim);font-size:18px}
-#tr{color:var(--sub);font-size:clamp(26px,7vw,48px);font-weight:700;text-wrap:balance}
-#en,#next,#status,summary{color:var(--dim);font-size:14px}
+html,body{min-height:100%}
+body{
+  margin:0; padding:14px 14px 22px; color:var(--text);
+  font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  background:radial-gradient(1100px 520px at 50% -10%,#2a1f4a 0%,var(--bg) 62%) fixed;
+  min-height:100dvh; display:flex; flex-direction:column; gap:10px;
+  max-width:980px; margin-inline:auto;
+}
+button,input,select{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+button{cursor:pointer;min-height:44px;transition:filter .15s,border-color .15s}
+button:hover{filter:brightness(1.12)}
+button:active{transform:translateY(1px)}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--sub);outline-offset:2px}
+input::placeholder{color:#8d83a6}
+input[type=checkbox]{width:auto;min-height:0;accent-color:var(--sub);transform:scale(1.15);margin-right:6px}
+
+.top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 14px}
+.brand{display:flex;align-items:center;gap:8px}
+.brand h1{font-size:18px;margin:0;letter-spacing:.2px;font-weight:700}
+.ver{font-size:11px;border:1px solid var(--line);border-radius:99px;padding:1px 8px;color:var(--dim)}
+.status{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dim);max-width:100%}
+.status .dot{width:9px;height:9px;border-radius:50%;background:#7b7194;flex:0 0 auto;box-shadow:0 0 0 3px rgba(255,255,255,.04)}
+.status.ok .dot{background:var(--ok)}
+.status.busy .dot{background:var(--busy);animation:pulse 1.1s infinite ease-in-out}
+.status.warn .dot{background:var(--warn)}
+.status.err .dot{background:var(--err)}
+.status.ok #statusText{color:#c9f5dd}
+.status.warn #statusText{color:#ffd9ad}
+.status.err #statusText{color:#ffc0c8}
+@keyframes pulse{0%,100%{opacity:.35}50%{opacity:1}}
+
+main#stage{
+  flex:1 1 auto; display:flex; flex-direction:column; justify-content:center; align-items:center;
+  text-align:center; gap:10px; padding:18px 10px 14px; min-height:44vh;
+  background:linear-gradient(180deg,rgba(255,255,255,.025),rgba(255,255,255,0));
+  border:1px solid rgba(255,255,255,.05); border-radius:22px;
+}
+#history{display:flex;flex-direction:column;gap:2px;width:100%;align-items:center}
+.hist{color:#b4a9cd;font-size:clamp(14px,2.6vw,18px);opacity:.72;max-width:46rem;text-wrap:balance}
+#tr{
+  color:var(--sub); font-weight:800; line-height:1.22; letter-spacing:.1px;
+  font-size:clamp(26px,6.4vw,54px); text-wrap:balance; max-width:52rem;
+  text-shadow:0 2px 18px rgba(255,226,122,.12); transition:opacity .15s;
+  overflow-wrap:anywhere;
+}
+#tr.loading{opacity:.55}
+#en{color:var(--text);opacity:.82;font-size:clamp(15px,2.8vw,20px);max-width:46rem;line-height:1.35;overflow-wrap:anywhere}
+#en:empty,#tr:empty,#history:empty,#heard:empty{display:none}
+#heard{color:var(--dim);font-size:13px;font-style:italic;max-width:46rem;overflow-wrap:anywhere}
+
+.actions{display:flex;gap:10px;flex-wrap:wrap;align-items:stretch}
+#go{flex:1 1 240px;background:linear-gradient(180deg,#ffe98f,#ffd95a);color:#171126;font-weight:800;font-size:18px;border-color:#ffe27a;min-height:56px;box-shadow:0 6px 24px rgba(255,217,90,.16)}
+#go.stop{background:linear-gradient(180deg,#ff9aa6,#ff7b8a);border-color:#ff9aa6;box-shadow:0 6px 24px rgba(255,123,138,.14)}
+.ghost{background:var(--panel);color:var(--dim)}
+.ghost.active{color:var(--sub);border-color:var(--sub)}
+.small{font-size:13px;padding:7px 10px;min-height:36px}
+
+details{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:0 14px}
+details[open]{padding-bottom:14px}
+summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-position:inside}
+.field{margin-top:12px;display:flex;flex-direction:column;gap:8px}
+.field .label{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row>input[type=text],.row>input:not([type]){flex:1 1 220px;min-width:0}
+.row>input[type=file]{flex:1 1 240px;min-width:0;padding:8px}
+.check{display:flex;align-items:flex-start;gap:4px;font-size:14px;color:#ded7f0;line-height:1.35;cursor:pointer}
+.inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#diag{white-space:pre-wrap;word-break:break-word;background:#120e1f;border:1px solid var(--line);border-radius:10px;padding:10px;margin:0 0 10px;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#c9c1e0;max-height:260px;overflow:auto}
+.note{font-size:12.5px;color:var(--dim);text-align:center;line-height:1.5;margin:0}
+#dataInfo{font-size:13.5px;color:#d5cde9}
+.tag{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:1px 8px;font-size:11.5px;color:var(--dim);margin-left:4px}
+@media (max-width:520px){
+  body{padding:10px 10px 16px;gap:8px}
+  main#stage{min-height:40vh;border-radius:18px;padding:14px 8px}
+  .brand h1{font-size:16px}
+  details{padding:0 12px}
+  .row>button{flex:1 1 auto}
+}
 </style>
 </head>
 <body>
-<details id="setup" open>
-  <summary>Altyazı dosyası</summary>
-  <p><input id="url" value="https://raw.githubusercontent.com/psviethoa/gta6-text-lang/refs/heads/main/en-US.tsv"></p>
-  <p><button id="load">Adresten yükle</button></p>
-  <p><input id="file" type="file" accept=".tsv,text/tab-separated-values"></p>
-  <label><input type="checkbox" id="all" style="width:auto"> Ortam konuşmalarını da ara (daha çok bellek)</label>
-  <p><input id="test" placeholder="Deneme: İngilizce cümle yaz, Enter'a bas"></p>
-</details>
-<div id="status">Önce altyazı dosyasını yükle.</div>
-<main>
-  <div id="old"></div>
-  <div id="tr"></div>
+<header class="top">
+  <div class="brand"><h1>Canlı Türkçe Altyazı</h1><span class="ver">v5</span></div>
+  <div id="status" class="status busy"><span class="dot"></span><span id="statusText">Hazırlanıyor…</span></div>
+</header>
+
+<main id="stage" aria-live="polite">
+  <div id="history"></div>
+  <div id="tr">Altyazıyı görmek için dinlemeye başla</div>
   <div id="en"></div>
-  <div id="next"></div>
+  <div id="heard"></div>
 </main>
-<small style="position:fixed;top:4px;right:8px;opacity:.6">v4</small>
-<button id="go">Dinlemeye başla</button>
 
-<script id="w" type="javascript/worker">
-let rows=[], index=new Map(), recent=[];
-const words=s=>s.toLowerCase().replace(/~[^~]*~|<[^>]*>/g,' ').replace(/’/g,"'").match(/[a-z0-9']+/g)||[];
-const idf=w=>Math.log(1+rows.length/(1+(index.get(w)?.length||0)));async function download(url){
-  let box;
-  try{box=await caches.open('altyazi');const hit=await box.match(url);if(hit){postMessage({status:'Telefondaki kopya okunuyor…'});return await hit.text();}}catch{}
-  const r=await fetch(url);
-  if(!r.ok)throw Error(r.status);
-  const reader=r.body.getReader(), parts=[];
-  let size=0, shown=0;
-  for(;;){
-    const {done,value}=await reader.read();
-    if(done)break;
-    parts.push(value);size+=value.length;
-    if(size-shown>5e5){shown=size;postMessage({status:'İndiriliyor: '+(size/1e6).toFixed(1)+' MB'});}
-  }
-  const blob=new Blob(parts);
-  try{await box.put(url,new Response(blob));}catch{}
-  return blob.text();
-}
-onmessage=async({data:m})=>{
-  if(m.load){
-    try{
-      let text;
-      if(typeof m.load==='string')text=await download(m.load);
-      else text=await m.load.text();
-      postMessage({status:'Dizin hazırlanıyor…'});
-      rows=[];index=new Map();
-      for(const line of text.split('\n')){
-        const c=line.split('\t');
-        if(c[5]!=='dialogue'||(!m.all&&c[1]==='core'))continue;
-        const i=rows.push({id:c[0],table:c[1]+c[2],text:c[6]})-1;
-        for(const w of new Set(words(c[6]))){let a=index.get(w);if(!a)index.set(w,a=[]);a.push(i);}
-      }
-      postMessage({ready:rows.length});
-    }catch(e){postMessage({status:'Dosya yüklenemedi: '+e.message});}
-    return;
-  }
-  const q=[...new Set(words(m.q))].slice(-16);
-  if(q.length<3)return;
-  const total=q.reduce((s,w)=>s+idf(w),0), hits=new Map();
-  for(const w of q){
-    const a=index.get(w);
-    if(!a||a.length>8000)continue;
-    const v=idf(w);
-    for(const i of a)hits.set(i,(hits.get(i)||0)+v);
-  }
-  let best,score=0;
-  for(const [i] of [...hits].sort((a,b)=>b[1]-a[1]).slice(0,200)){
-    const lw=[...new Set(words(rows[i].text))];
-    const same=lw.filter(w=>q.includes(w));
-    if(same.length<Math.min(3,lw.length))continue;
-    const s0=same.reduce((s,w)=>s+idf(w),0);
-    let s=.6*s0/total+.4*s0/lw.reduce((s,w)=>s+idf(w),0);
-    if(recent.includes(rows[i].table))s*=1.2;
-    if(s>score){score=s;best=rows[i];}
-  }
-  if(best&&score>.55){recent=[best.table,...recent].slice(0,3);postMessage({hit:best});}
-};
-</script>
+<div class="actions">
+  <button id="go" type="button">Dinlemeye başla</button>
+  <button id="pip" type="button" class="ghost" hidden title="Altyazıyı her zaman üstte kalan küçük pencerede göster">Üstte göster</button>
+</div>
 
+<details id="setup">
+  <summary>Kaynak, ayarlar ve deneme</summary>
+  <div class="field">
+    <div class="label">Veri durumu</div>
+    <div id="dataInfo">Yükleniyor…</div>
+    <label class="check"><input type="checkbox" id="all"> Ortam konuşmalarını da ara <span class="tag">core · +244 bin satır · daha çok bellek</span></label>
+  </div>
+  <div class="field">
+    <div class="label">Veri kaynağı</div>
+    <div class="row">
+      <input id="url" type="text" placeholder="Alternatif ham TSV adresi (boş = paketli hızlı veri)" autocomplete="off" spellcheck="false">
+      <button id="loadUrl" type="button">Adresten yükle</button>
+    </div>
+    <div class="row">
+      <input id="file" type="file" accept=".tsv,.txt,text/tab-separated-values" aria-label="TSV dosyası seç">
+      <button id="reloadPackaged" type="button" class="ghost">Hızlı veriye dön</button>
+    </div>
+  </div>
+  <div class="field">
+    <div class="label">Önçeviri</div>
+    <label class="check"><input type="checkbox" id="prefetchOn" checked> Eşleşen satırdan sonraki satırları önceden çevir</label>
+    <div class="inline">
+      <span class="small" style="padding-left:0;color:var(--dim)">Sonraki</span>
+      <input id="prefetch" type="number" min="0" max="30" step="1" value="12" inputmode="numeric" style="width:82px" aria-label="Önçeviri satır sayısı">
+      <span class="small" style="padding-left:0;color:var(--dim)">satır</span>
+    </div>
+  </div>
+  <div class="field">
+    <div class="label">Deneme (mikrofon olmadan)</div>
+    <input id="test" type="text" placeholder="İngilizce cümle yaz, Enter'a bas" autocomplete="off" spellcheck="false" enterkeyhint="go">
+  </div>
+</details>
+
+<details id="diagBox">
+  <summary>Tanılama</summary>
+  <pre id="diag"></pre>
+  <button id="clearCache" type="button" class="ghost small">Çeviri önbelleğini temizle</button>
+</details>
+
+<p class="note">
+  Mikrofon için <b>Chrome</b> veya <b>Edge</b> kullan; sayfa https / localhost üzerinden açılmalı.
+  Oyun sesi hoparlörden gelmeli (kulaklık takmayın) ve ses mikrofona duyulacak kadar açık olmalı.
+</p>
+
+<script src="matcher.js"></script>
 <script>
-const $=id=>document.getElementById(id);
-const worker=new Worker(URL.createObjectURL(new Blob([$('w').textContent])));
-const store=(k,v)=>{try{if(v===undefined)return JSON.parse(localStorage.getItem(k))||{};localStorage.setItem(k,JSON.stringify(v));}catch{return {};}};
-const cache=store('tr'), order=store('order');
-let ready=false, last=null, lastAt=0, shown=0;
+(function () {
+  'use strict';
 
-let busy=false;
-function load(src){if(busy)return;busy=true;$('status').textContent=typeof src==='string'?'Dosya indiriliyor…':'Dosya okunuyor, biraz bekle…';worker.postMessage({load:src,all:$('all').checked});}
-const full=()=>new URL($('url').value,location.href).href;
-$('load').onclick=()=>load(full());
-$('file').onchange=e=>e.target.files[0]&&load(e.target.files[0]);
-$('test').onkeydown=e=>{if(e.key==='Enter')worker.postMessage({q:e.target.value});};
+  const $ = (id) => document.getElementById(id);
+  const RAW_URL = 'https://raw.githubusercontent.com/psviethoa/gta6-text-lang/refs/heads/main/en-US.tsv';
+  const DATA_STORY = 'data/story.tsv';
+  const DATA_CORE = 'data/core.tsv';
+  const cleanText = Matcher.cleanText;
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 
-async function translate(text){
-  const clean=text.replace(/~[^~]*~|<[^>]*>/g,'').trim();
-  if(cache[clean])return cache[clean];
-  try{
-    const r=await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=tr&dt=t&q='+encodeURIComponent(clean));
-    const out=(await r.json())[0].map(x=>x[0]).join('');
-    cache[clean]=out;store('tr',cache);
-    return out;
-  }catch{return clean;}
-}
+  // ---------- Durum ----------
+  const state = {
+    storyReady: false, coreReady: false, coreWanted: false, loading: false,
+    counts: { story: 0, core: 0 }, source: ''
+  };
+  const memCache = new Map();      // temiz İngilizce -> Türkçe
+  const inflight = new Map();
+  let idbDb = null;
+  let translateFails = 0;
 
-worker.onerror=e=>{$('status').textContent='Dosya işlenemedi: '+e.message;};
-worker.onmessage=async({data:m})=>{
-  if(m.ready!==undefined||m.status?.startsWith('Dosya yüklenemedi'))busy=false;
-  if(m.status)$('status').textContent=m.status;
-  if(m.ready){ready=true;$('status').textContent=m.ready+' satır hazır.'+(on?' Dinliyor…':'');}
-  if(!m.hit||m.hit.id===last?.id)return;
-  const h=m.hit, mine=++shown;
-  if(last&&Date.now()-lastAt<15000&&last.table===h.table){order[last.id]={text:h.text};store('order',order);}
-  last=h;lastAt=Date.now();
-  const tr=await translate(h.text);
-  if(mine!==shown)return;
-  $('old').textContent=$('tr').textContent;
-  $('tr').textContent=tr;
-  $('en').textContent=h.text;
-  $('next').textContent='';
-  if(order[h.id]){const n=await translate(order[h.id].text);if(mine===shown)$('next').textContent='Sırada: '+n;}
-};
-
-(async()=>{try{if(await (await caches.open('altyazi')).match(full()))load(full());}catch{}})();
-
-const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-let rec, on=false, timer=0;
-$('go').onclick=async()=>{
-  if(!SR){$('status').textContent='Bu tarayıcı konuşma tanımayı desteklemiyor. Chrome veya Safari dene.';return;}
-  if(!on){
-    if(!window.isSecureContext){$('status').textContent='Mikrofon için sayfayı https adresinden aç.';return;}
-    $('status').textContent='Mikrofon izni isteniyor…';
-    try{(await navigator.mediaDevices.getUserMedia({audio:true})).getTracks().forEach(t=>t.stop());}
-    catch(e){$('status').textContent=e.name==='NotFoundError'?'Mikrofon bulunamadı.':'Mikrofon izni verilmedi. Adres çubuğundaki site ayarlarından izin ver.';return;}
-    if(!ready)load(full());
+  // ---------- Tanılama ----------
+  const diagInfo = {};
+  const diagEvents = [];
+  function diag(key, val) { diagInfo[key] = val; renderDiag(); }
+  function logEvent(msg) {
+    diagEvents.push(new Date().toLocaleTimeString('tr-TR') + ' ' + msg);
+    if (diagEvents.length > 10) diagEvents.shift();
+    renderDiag();
   }
-  on=!on;
-  $('go').textContent=on?'Durdur':'Dinlemeye başla';
-  if(!on){rec.stop();$('status').textContent='Durduruldu.';return;}
-  $('setup').open=false;
-  rec=new SR();rec.lang='en-US';rec.continuous=true;rec.interimResults=true;
-  rec.onresult=e=>{
-    const r=e.results[e.results.length-1], said=r[0].transcript;
-    $('status').textContent='Duyulan: '+said;
-    if(r.isFinal||Date.now()-timer>700){timer=Date.now();worker.postMessage({q:said});}
+  function renderDiag() {
+    if (!$('diag')) return;
+    $('diag').textContent = [
+      'Veri: ' + (diagInfo.data || '—'),
+      'Konuşma: ' + (diagInfo.sr || '—'),
+      'Duyulan: ' + (diagInfo.heard || '—'),
+      'Son eşleşme: ' + (diagInfo.match || '—'),
+      'Çeviri önbelleği (bu oturum): ' + memCache.size,
+      'Önçeviri: ' + (diagInfo.prefetch || '—'),
+      '',
+      'Olaylar:',
+      ...diagEvents
+    ].join('\n');
+  }
+  function setStatus(msg, cls) {
+    $('statusText').textContent = msg;
+    $('status').className = 'status ' + (cls || '');
+  }
+  const fmt = (n) => Number(n || 0).toLocaleString('tr-TR');
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // ---------- IndexedDB çeviri önbelleği ----------
+  function openIDB() {
+    return new Promise((resolve) => {
+      try {
+        const req = indexedDB.open('altyazi-v5', 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('tr')) db.createObjectStore('tr');
+        };
+        req.onsuccess = () => { idbDb = req.result; resolve(idbDb); };
+        req.onerror = () => resolve(null);
+      } catch (e) { resolve(null); }
+    });
+  }
+  function idbGet(key) {
+    return new Promise((resolve) => {
+      if (!idbDb) return resolve(null);
+      try {
+        const r = idbDb.transaction('tr', 'readonly').objectStore('tr').get(key);
+        r.onsuccess = () => resolve(r.result || null);
+        r.onerror = () => resolve(null);
+      } catch (e) { resolve(null); }
+    });
+  }
+  function idbPut(key, val) {
+    try {
+      if (idbDb) idbDb.transaction('tr', 'readwrite').objectStore('tr').put(val, key);
+    } catch (e) { /* kota */ }
+  }
+
+  // ---------- Çeviri ----------
+  function decodeEntities(s) {
+    return String(s).replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
+      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+  }
+  async function gtx(text, signal) {
+    const url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=tr&dt=t&q=' + encodeURIComponent(text);
+    const r = await fetch(url, { signal });
+    if (!r.ok) throw new Error('Google HTTP ' + r.status);
+    const data = await r.json();
+    const out = (data[0] || []).map((x) => (x && x[0]) || '').join('').trim();
+    if (!out) throw new Error('Google boş yanıt');
+    return out;
+  }
+  async function myMemory(text, signal) {
+    const url = 'https://api.mymemory.translated.net/get?q=' + encodeURIComponent(text) + '&langpair=en|tr';
+    const r = await fetch(url, { signal });
+    if (!r.ok) throw new Error('MyMemory HTTP ' + r.status);
+    const data = await r.json();
+    const out = data && data.responseData && data.responseData.translatedText;
+    if (!out || /MYMEMORY WARNING/i.test(out)) throw new Error('MyMemory kotası/yanıtı');
+    if (data.responseStatus && Number(data.responseStatus) !== 200) throw new Error('MyMemory ' + data.responseStatus);
+    return decodeEntities(out).trim();
+  }
+  async function withTimeout(fn, text, ms) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), ms);
+    try { return await fn(text, ctl.signal); } finally { clearTimeout(timer); }
+  }
+  async function translateText(text) {
+    const clean = cleanText(text);
+    if (!clean) return { tr: '', ok: true };
+    if (memCache.has(clean)) return { tr: memCache.get(clean), ok: true };
+    if (inflight.has(clean)) return inflight.get(clean);
+
+    const job = (async () => {
+      const stored = await idbGet(clean);
+      if (stored) { memCache.set(clean, stored); return { tr: stored, ok: true }; }
+      let lastErr = null, tr = null;
+      for (let attempt = 0; attempt < 2 && tr == null; attempt++) {
+        try { tr = await withTimeout(gtx, clean, 8000); }
+        catch (e) { lastErr = e; if (attempt === 0) await sleep(450); }
+      }
+      if (tr == null) {
+        try { tr = await withTimeout(myMemory, clean, 8000); }
+        catch (e) { lastErr = e; }
+      }
+      if (tr != null && tr) {
+        memCache.set(clean, tr); idbPut(clean, tr); translateFails = 0;
+        return { tr: tr, ok: true };
+      }
+      translateFails++;
+      return { tr: null, ok: false, error: (lastErr && (lastErr.message || lastErr.name)) || 'bilinmeyen hata' };
+    })();
+    inflight.set(clean, job);
+    try { return await job; } finally { inflight.delete(clean); }
+  }
+
+  // ---------- Önçeviri kuyruğu ----------
+  const PREFETCH_CONCURRENCY = 2;
+  let prefetchQueue = [];
+  const prefetchQueued = new Set();
+  let prefetchActive = 0;
+  let lastNext = [];
+  let prefetchPausedUntil = 0;
+  let prefetchPumpTimer = 0;
+
+  function currentPrefetchCount() {
+    if (!$('prefetchOn').checked) return 0;
+    const n = parseInt($('prefetch').value, 10);
+    return isFinite(n) ? Math.max(0, Math.min(30, n)) : 12;
+  }
+  function readyCount(list) {
+    let n = 0;
+    for (const t of list) if (memCache.has(t)) n++;
+    return n;
+  }
+  function updatePrefetchInfo() {
+    if (!lastNext.length) { diag('prefetch', '—'); return; }
+    const n = readyCount(lastNext);
+    let s = n + '/' + lastNext.length + ' satır hazır';
+    if (prefetchActive) s += ' · ' + prefetchActive + ' çevriliyor';
+    if (prefetchQueue.length) s += ' · ' + prefetchQueue.length + ' sırada';
+    if (!n && !prefetchActive && !prefetchQueue.length) s = 'kapalı';
+    diag('prefetch', s);
+  }
+  function setPrefetchFromNext(nextTexts) {
+    prefetchQueue = [];
+    prefetchQueued.clear();
+    lastNext = (nextTexts || []).map(cleanText).filter(Boolean);
+    for (const t of lastNext) {
+      if (memCache.has(t) || inflight.has(t) || prefetchQueued.has(t)) continue;
+      prefetchQueued.add(t); prefetchQueue.push(t);
+    }
+    updatePrefetchInfo();
+    pumpPrefetch();
+  }
+  function pumpPrefetch() {
+    clearTimeout(prefetchPumpTimer); prefetchPumpTimer = 0;
+    if (prefetchActive >= PREFETCH_CONCURRENCY) { updatePrefetchInfo(); return; }
+    const wait = prefetchPausedUntil - Date.now();
+    if (wait > 0) {
+      prefetchPumpTimer = setTimeout(pumpPrefetch, wait + 50);
+      updatePrefetchInfo();
+      return;
+    }
+    while (prefetchActive < PREFETCH_CONCURRENCY && prefetchQueue.length) {
+      const t = prefetchQueue.shift();
+      prefetchQueued.delete(t);
+      if (memCache.has(t) || inflight.has(t)) continue;
+      prefetchActive++;
+      translateText(t).then((res) => {
+        prefetchActive--;
+        if (!res.ok) {
+          prefetchPausedUntil = Date.now() + 5000;
+          logEvent('önçeviri hatası: ' + res.error);
+        }
+        updatePrefetchInfo();
+        pumpPrefetch();
+      });
+    }
+    updatePrefetchInfo();
+  }
+
+  // ---------- Görüntüleme ----------
+  const historyItems = [];
+  let lastShown = null;
+  let lastShownAt = 0;
+  let displayToken = 0;
+  let lastTestQuery = '';
+  let pipWin = null;
+
+  // Konuşma tanıma aynı satırı önce geçici (interim), sonra kesin (final)
+  // sonuç olarak iki kez verebilir. Geçici sonuçla gösterilen satırın kesin
+  // sonucu tekrar sorguya dönüşüp başka bir satırla eşleşmesin diye yutulur.
+  function isEchoOfShown(text) {
+    if (!lastShown || !lastShown.en || Date.now() - lastShownAt > 15000) return false;
+    const a = Matcher.tokens(text).join(' ');
+    const b = Matcher.tokens(lastShown.en).join(' ');
+    if (!a || !b) return false;
+    return a === b || a.indexOf(b + ' ') === 0 || b.indexOf(a + ' ') === 0;
+  }
+
+  function pipUpdate(tr, en) {
+    if (!pipWin || pipWin.closed) return;
+    try {
+      pipWin.document.getElementById('tr').textContent = tr || '';
+      pipWin.document.getElementById('en').textContent = en || '';
+    } catch (e) { /* pencere kapandı */ }
+  }
+  function renderHistory() {
+    const box = $('history');
+    box.textContent = '';
+    for (const h of historyItems.slice(-2)) {
+      const d = document.createElement('div');
+      d.className = 'hist';
+      d.textContent = h.tr || h.en;
+      box.appendChild(d);
+    }
+  }
+  function setMain(tr, en, loading) {
+    $('tr').textContent = tr || '';
+    $('tr').classList.toggle('loading', !!loading);
+    $('en').textContent = en || '';
+    pipUpdate(tr || en || '', en || '');
+  }
+
+  async function showHit(hit, kind) {
+    const token = ++displayToken;
+    const en = cleanText(hit.text);
+    const cached = memCache.get(en);
+
+    if (lastShown && lastShown.en && lastShown.en !== en) {
+      historyItems.push(lastShown);
+      if (historyItems.length > 2) historyItems.shift();
+      renderHistory();
+    }
+    lastShown = { tr: cached || '', en: en };
+    lastShownAt = Date.now();
+    setMain(cached || en, en, !cached);
+
+    diag('match', hit.tableName + ' • satır ' + hit.row + ' • ' + hit.ds +
+      ' • puan ' + Number(hit.score).toFixed(2) + ' • taban ' + Number(hit.base).toFixed(2) +
+      (hit.seqOffset ? ' • sıra +' + hit.seqOffset : ''));
+    logEvent('eşleşme ' + hit.tableName + '#' + hit.row + ' (' + Number(hit.score).toFixed(2) +
+      (hit.seqOffset ? ', sıra +' + hit.seqOffset : '') + ')');
+
+    if (currentPrefetchCount() > 0) setPrefetchFromNext(hit.next || []);
+    else { prefetchQueue = []; prefetchQueued.clear(); lastNext = []; updatePrefetchInfo(); }
+
+    if (cached) {
+      // Önbellekteki çeviri anında gösterildi; sıradaki satırları önçevir.
+      return;
+    }
+
+    const res = await translateText(en);
+    if (token !== displayToken) return; // daha yeni bir satır geldi
+    if (res.ok) {
+      lastShown.tr = res.tr;
+      setMain(res.tr, en, false);
+    } else {
+      $('tr').classList.remove('loading');
+      if (listen.want) setStatus('Çeviri yapılamadı (servis/engel?); İngilizce gösteriliyor.', 'warn');
+      else setStatus('Çeviri yapılamadı (servis/engel?); İngilizce gösteriliyor.', 'warn');
+      logEvent('çeviri hatası: ' + res.error);
+    }
+  }
+
+  // ---------- PiP (her zaman üstte) ----------
+  function togglePip() {
+    if (!('documentPictureInPicture' in window)) return;
+    if (pipWin && !pipWin.closed) {
+      try { pipWin.close(); } catch (e) {}
+      pipWin = null; $('pip').textContent = 'Üstte göster'; $('pip').classList.remove('active');
+      return;
+    }
+    documentPictureInPicture.requestWindow({ width: 760, height: 230 }).then((w) => {
+      pipWin = w;
+      w.document.head.innerHTML = '<meta charset="utf-8"><title>altyazVI</title><style>' +
+        'html,body{height:100%;margin:0;background:#0d0a14;color:#fff;overflow:hidden}' +
+        'body{display:flex;align-items:center;justify-content:center;text-align:center;font-family:system-ui,sans-serif;padding:10px 16px;box-sizing:border-box}' +
+        '#wrap{width:100%}' +
+        '#tr{color:#ffe27a;font-weight:800;font-size:clamp(20px,5.2vw,40px);line-height:1.2;text-wrap:balance;overflow-wrap:anywhere}' +
+        '#en{color:#cfc7e6;font-size:clamp(12px,2.4vw,17px);margin-top:8px;line-height:1.3;opacity:.85;overflow-wrap:anywhere}' +
+        '#en:empty{display:none}</style>';
+      w.document.body.innerHTML = '<div id="wrap"><div id="tr"></div><div id="en"></div></div>';
+      $('pip').textContent = 'Kapat'; $('pip').classList.add('active');
+      pipUpdate($('tr').textContent, $('en').textContent);
+      w.addEventListener('pagehide', () => {
+        pipWin = null; $('pip').textContent = 'Üstte göster'; $('pip').classList.remove('active');
+      });
+    }).catch((err) => {
+      setStatus('Üstte gösterme penceresi açılamadı: ' + ((err && err.message) || err), 'warn');
+    });
+  }
+
+  // ---------- Worker ----------
+  const worker = new Worker('worker.js');
+  let searchSeq = 0;
+  let lastAcceptedSeq = 0;
+  let fallbackTried = false;
+  let startedWithPackaged = false;
+
+  worker.onerror = (e) => {
+    setStatus('Worker yüklenemedi. Sayfayı http(s) üzerinden açtığından emin ol.', 'err');
+    logEvent('worker hatası: ' + (e.message || 'bilinmiyor'));
   };
-  rec.onerror=e=>{
-    if(e.error==='no-speech'||e.error==='aborted')return;
-    on=false;$('go').textContent='Dinlemeye başla';
-    const why={'not-allowed':'Mikrofon izni verilmedi.','service-not-allowed':'Tarayıcı konuşma tanımaya izin vermiyor.','audio-capture':'Mikrofon bulunamadı.','network':'Konuşma tanıma servisine ulaşılamadı. Chrome ile dene.'};
-    $('status').textContent=why[e.error]||'Dinleme hatası: '+e.error;
+
+  function updateDataInfo() {
+    if (!state.storyReady && !state.loading) {
+      $('dataInfo').textContent = 'Veri yüklenmedi.';
+      return;
+    }
+    if (!state.storyReady) { $('dataInfo').textContent = 'Yükleniyor…'; return; }
+    const src = state.source === 'packaged' ? 'Hazır paket' : 'Ham TSV';
+    let s = src + ' • hikâye: ' + fmt(state.counts.story) + ' diyalog';
+    if (state.coreReady) s += ' • ortam: ' + fmt(state.counts.core) + ' diyalog';
+    else s += ' • ortam verisi yüklü değil';
+    $('dataInfo').textContent = s;
+  }
+
+  function loadPackaged() {
+    state.loading = true; state.storyReady = false; state.coreReady = false;
+    state.counts = { story: 0, core: 0 }; state.source = 'packaged';
+    fallbackTried = false; startedWithPackaged = true;
+    updateDataInfo();
+    setStatus('Altyazı verisi yükleniyor…', 'busy');
+    worker.postMessage({
+      type: 'loadPackaged', storyUrl: DATA_STORY, coreUrl: DATA_CORE,
+      all: $('all').checked, prefetch: currentPrefetchCount()
+    });
+  }
+
+  function loadRawUrl(url) {
+    state.loading = true; state.storyReady = false; state.coreReady = false;
+    state.counts = { story: 0, core: 0 }; state.source = 'raw';
+    fallbackTried = true;
+    updateDataInfo();
+    setStatus('TSV indiriliyor…', 'busy');
+    worker.postMessage({
+      type: 'loadRaw', url: url, all: $('all').checked, prefetch: currentPrefetchCount()
+    });
+  }
+
+  function loadRawFile(file) {
+    state.loading = true; state.storyReady = false; state.coreReady = false;
+    state.counts = { story: 0, core: 0 }; state.source = 'raw';
+    fallbackTried = true;
+    updateDataInfo();
+    setStatus('Dosya okunuyor…', 'busy');
+    worker.postMessage({
+      type: 'loadRaw', file: file, all: $('all').checked, prefetch: currentPrefetchCount()
+    });
+  }
+
+  worker.onmessage = (ev) => {
+    const m = ev.data || {};
+    switch (m.type) {
+      case 'status': setStatus(m.msg, 'busy'); break;
+      case 'ready': onWorkerReady(m); break;
+      case 'error': onWorkerError(m); break;
+      case 'hit': onSearchResult(m); break;
+      default: break;
+    }
   };
-  rec.onend=()=>{if(on)setTimeout(()=>on&&rec.start(),200);};
-  rec.start();
-  $('status').textContent=ready?'Dinliyor…':'Dinliyor, altyazı dosyası hazırlanıyor…';
-  try{await navigator.wakeLock.request('screen');}catch{}
-};
+
+  function onWorkerReady(m) {
+    const c = m.counts || { story: 0, core: 0, coreLoaded: false };
+    state.storyReady = c.story > 0;
+    state.counts.story = c.story;
+    state.source = m.source || state.source;
+    state.loading = false;
+    if (m.partial === 'core') {
+      state.coreReady = true; state.counts.core = c.core;
+      updateDataInfo();
+      diag('data', 'paket • story ' + fmt(c.story) + ' • core ' + fmt(c.core) + ' • ortam yüklendi');
+      logEvent('ortam verisi hazır: ' + c.core);
+      if (listen.want) setStatus('Dinliyor…', 'ok');
+      else setStatus('Hazır: ' + fmt(state.counts.story) + ' + ' + fmt(c.core) + ' satır', 'ok');
+      return;
+    }
+    if (c.coreLoaded) { state.coreReady = true; state.counts.core = c.core; }
+    updateDataInfo();
+
+    let msg;
+    if (m.source === 'packaged') msg = 'Hazır: ' + fmt(c.story) + ' satır';
+    else msg = 'Hazır (TSV): ' + fmt(c.story) + ' hikâye' + (c.coreLoaded ? ' + ' + fmt(c.core) + ' ortam' : '') + ' satır';
+    if (listen.want) {
+      if (state.storyReady) setStatus('Dinliyor…', 'ok');
+    } else {
+      setStatus(msg, 'ok');
+    }
+    diag('data', (m.source || '?') + ' • story ' + fmt(c.story) +
+      (c.coreLoaded ? ' • core ' + fmt(c.core) : '') + ' • ' + fmt(m.ms || 0) + ' ms');
+    logEvent('veri hazır: ' + m.source + ' story=' + c.story + ' core=' + (c.coreLoaded ? c.core : '-'));
+  }
+
+  function onWorkerError(m) {
+    logEvent('hata (' + m.scope + '): ' + m.message);
+    if (m.scope === 'packaged' && startedWithPackaged && !fallbackTried) {
+      setStatus('Paket veri bulunamadı; uzak TSV indirilecek…', 'warn');
+      fallbackTried = true;
+      state.loading = true; state.source = 'raw';
+      worker.postMessage({
+        type: 'loadRaw', url: RAW_URL, all: $('all').checked, prefetch: currentPrefetchCount()
+      });
+      return;
+    }
+    if (m.scope === 'core') {
+      $('all').checked = false;
+      state.coreReady = false; state.coreWanted = false;
+      updateDataInfo();
+      if (listen.want) setStatus('Dinliyor (ortam verisi yüklenemedi)…', 'warn');
+      else setStatus('Ortam verisi yüklenemedi: ' + m.message, 'warn');
+      return;
+    }
+    state.loading = false;
+    state.storyReady = false;
+    updateDataInfo();
+    setStatus('Veri yüklenemedi: ' + m.message, 'err');
+  }
+
+  // ---------- Arama sonuçları ----------
+  function resetSpeechBuffers() {
+    finalAccum = ''; interimText = ''; lastQueryText = '';
+  }
+  function onSearchResult(m) {
+    if (m.hit) {
+      if (m.seq < lastAcceptedSeq) return; // daha yeni sorgunun cevabı geldi
+      lastAcceptedSeq = m.seq;
+      if (m.kind === 'mic') {
+        clearTimeout(queryTimer); queryTimer = 0;
+        resetSpeechBuffers();
+      }
+      showHit(m.hit, m.kind);
+      return;
+    }
+    if (m.kind === 'test') {
+      diag('match', '—');
+      setStatus('Deneme: eşleşme bulunamadı.', 'warn');
+      if (!listen.want && state.storyReady) {
+        setTimeout(() => { if (!listen.want && state.storyReady) setStatus('Hazır: ' + fmt(state.counts.story) + ' satır', 'ok'); }, 2600);
+      }
+    }
+  }
+
+  // ---------- Sorgu gönderme ----------
+  let queryTimer = 0;
+  let lastQueryAt = 0;
+  let lastQueryText = '';
+
+  function currentQuery() {
+    let q = (finalAccum + ' ' + interimText).replace(/\s+/g, ' ').trim();
+    const w = q.split(' ');
+    if (w.length > 36) q = w.slice(-36).join(' ');
+    return q;
+  }
+  function sendSearch(q, kind) {
+    q = (q || '').trim();
+    if (!q) return;
+    const key = kind + '|' + q;
+    if (key === lastQueryText && Date.now() - lastQueryAt < 1200) return;
+    lastQueryText = key; lastQueryAt = Date.now();
+    searchSeq++;
+    worker.postMessage({ type: 'search', q: q, seq: searchSeq, kind: kind });
+    diag('heard', q);
+  }
+  function queueQuery(q, immediate, kind) {
+    q = (q || '').trim();
+    if (!q) return;
+    diag('heard', q);
+    if (immediate) {
+      clearTimeout(queryTimer); queryTimer = 0;
+      sendSearch(q, kind);
+      return;
+    }
+    const wait = 260 - (Date.now() - lastQueryAt);
+    if (wait <= 0) {
+      clearTimeout(queryTimer); queryTimer = 0;
+      sendSearch(q, kind);
+    } else if (!queryTimer) {
+      queryTimer = setTimeout(() => {
+        queryTimer = 0;
+        sendSearch(currentQuery(), 'mic');
+      }, wait + 20);
+    }
+  }
+
+  $('test').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    const q = e.target.value.trim();
+    if (!q) return;
+    if (!state.storyReady) {
+      setStatus('Veri henüz hazır değil, birkaç saniye bekle…', 'warn');
+      return;
+    }
+    lastTestQuery = q;
+    $('heard').textContent = 'Deneme: ' + q;
+    diag('heard', q);
+    sendSearch(q, 'test');
+  });
+
+  // ---------- Konuşma tanıma ----------
+  const listen = {
+    want: false, rec: null, timer: 0, retries: 0, networkErr: false, wakeLock: null
+  };
+  let finalAccum = '';
+  let interimText = '';
+
+  function micErrorText(code) {
+    if (code === 'not-allowed') return 'Mikrofon izni verilmedi. Adres çubuğundaki site ayarlarından izin ver.';
+    if (code === 'service-not-allowed') return 'Tarayıcı konuşma tanımaya izin vermiyor (Chrome/Edge dene).';
+    if (code === 'audio-capture') return 'Mikrofon bulunamadı veya kullanılamıyor.';
+    if (code === 'network') return 'Konuşma tanıma servisine ulaşılamıyor (Chrome/Edge + internet gerekli).';
+    return 'Dinleme hatası: ' + code;
+  }
+  function updateGoButton() {
+    $('go').textContent = listen.want ? 'Durdur' : 'Dinlemeye başla';
+    $('go').classList.toggle('stop', listen.want);
+  }
+  async function requestWakeLock() {
+    try {
+      if ('wakeLock' in navigator) listen.wakeLock = await navigator.wakeLock.request('screen');
+    } catch (e) { /* desteklenmiyorsa sorun değil */ }
+  }
+  function releaseWakeLock() {
+    try { if (listen.wakeLock) listen.wakeLock.release(); } catch (e) {}
+    listen.wakeLock = null;
+  }
+
+  async function startListening() {
+    if (!SR) {
+      setStatus('Bu tarayıcı konuşma tanımayı desteklemiyor. Chrome veya Edge kullan.', 'err');
+      return;
+    }
+    if (!window.isSecureContext) {
+      setStatus('Mikrofon için sayfa https veya localhost üzerinden açılmalı.', 'err');
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setStatus('Tarayıcı mikrofon erişimini desteklemiyor.', 'err');
+      return;
+    }
+    setStatus('Mikrofon izni isteniyor…', 'busy');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((t) => t.stop());
+    } catch (e) {
+      const why = e && e.name === 'NotFoundError'
+        ? 'Mikrofon bulunamadı.'
+        : (e && e.name === 'NotAllowedError'
+          ? 'Mikrofon izni verilmedi. Adres çubuğundaki site ayarlarından izin ver.'
+          : 'Mikrofon açılamadı: ' + ((e && e.message) || e));
+      setStatus(why, 'err');
+      diag('sr', 'mikrofon hatası: ' + ((e && e.name) || e));
+      return;
+    }
+
+    listen.want = true; listen.retries = 0; listen.networkErr = false;
+    updateGoButton();
+    finalAccum = ''; interimText = ''; lastQueryText = ''; lastQueryAt = 0;
+    $('setup').open = false;
+    if (!state.storyReady && !state.loading) {
+      // veri hiç yüklenmediyse (ör. önceki yükleme hata verdi) tekrar dene
+      loadPackaged();
+    }
+    setStatus(state.storyReady ? 'Dinliyor…' : 'Dinliyor (veri hazırlanıyor)…', state.storyReady ? 'ok' : 'busy');
+    diag('sr', 'başlatılıyor');
+    startRec();
+    requestWakeLock();
+  }
+
+  function scheduleRestart(delay) {
+    clearTimeout(listen.timer);
+    listen.timer = setTimeout(() => {
+      listen.timer = 0;
+      if (listen.want) startRec();
+    }, delay);
+  }
+
+  function startRec() {
+    if (!listen.want || listen.rec) return;
+    let r;
+    try { r = new SR(); }
+    catch (e) { stopListening('Konuşma tanıma başlatılamadı: ' + ((e && e.message) || e)); return; }
+    r.lang = 'en-US';
+    r.continuous = true;
+    r.interimResults = true;
+    r.maxAlternatives = 1;
+    listen.rec = r;
+
+    r.onstart = () => {
+      if (listen.rec !== r) return;
+      diag('sr', 'dinliyor');
+      if (state.storyReady) setStatus('Dinliyor…', 'ok');
+      else setStatus('Dinliyor (veri hazırlanıyor)…', 'busy');
+    };
+
+    r.onresult = (e) => {
+      if (listen.rec !== r) return;
+      listen.retries = 0; listen.networkErr = false;
+      let fin = '', inter = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const res = e.results[i];
+        const txt = (res[0] && res[0].transcript) || '';
+        if (res.isFinal) fin += ' ' + txt; else inter += ' ' + txt;
+      }
+      fin = fin.trim(); inter = inter.trim();
+      if (fin && isEchoOfShown(fin)) fin = '';
+      if (fin) {
+        finalAccum = (finalAccum + ' ' + fin).replace(/\s+/g, ' ').trim();
+        const w = finalAccum.split(' ');
+        if (w.length > 40) finalAccum = w.slice(-40).join(' ');
+      }
+      interimText = inter;
+      const q = currentQuery();
+      if (q) $('heard').textContent = 'Duyulan: ' + q;
+      if (state.storyReady) {
+        if (fin) queueQuery(q, true, 'mic');
+        else if (inter) queueQuery(q, false, 'mic');
+      }
+    };
+
+    r.onerror = (e) => {
+      if (listen.rec !== r) return;
+      const code = (e && e.error) || 'unknown';
+      logEvent('SR hata: ' + code);
+      if (code === 'no-speech' || code === 'aborted') {
+        diag('sr', 'sessizlik / iptal; yeniden başlatılacak');
+        return;
+      }
+      if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
+        diag('sr', 'hata: ' + code);
+        stopListening(micErrorText(code));
+        return;
+      }
+      if (code === 'network') {
+        listen.networkErr = true;
+        diag('sr', 'ağ hatası');
+        return; // yeniden başlatmayı onend yönetir
+      }
+      diag('sr', 'hata: ' + code);
+    };
+
+    r.onend = () => {
+      if (listen.rec !== r) return;
+      listen.rec = null;
+      if (!listen.want) return;
+      if (listen.networkErr) {
+        listen.retries++;
+        if (listen.retries > 4) {
+          diag('sr', 'ağ hatası: deneme hakkı bitti');
+          stopListening('Konuşma tanıma servisine ulaşılamıyor. Chrome/Edge kullan, internetini kontrol et (VPN engeli olabilir).');
+          return;
+        }
+        const delay = Math.min(8000, 1000 * Math.pow(2, listen.retries - 1));
+        diag('sr', 'ağ hatası; ' + delay + ' ms sonra tekrar (' + listen.retries + '/4)');
+        setStatus('Konuşma servisine ulaşılamadı; tekrar deneniyor (' + listen.retries + '/4)…', 'warn');
+        scheduleRestart(delay);
+      } else {
+        diag('sr', 'oturum bitti; yeniden başlatılıyor');
+        scheduleRestart(220);
+      }
+    };
+
+    try {
+      r.start();
+      diag('sr', 'başlatılıyor');
+    } catch (err) {
+      logEvent('SR start hatası: ' + ((err && err.message) || err));
+      listen.rec = null;
+      if (listen.want) scheduleRestart(800);
+    }
+  }
+
+  function stopListening(statusMsg) {
+    listen.want = false;
+    clearTimeout(listen.timer); listen.timer = 0;
+    const r = listen.rec; listen.rec = null;
+    if (r) {
+      try { r.abort(); } catch (e) {}
+      try { r.stop(); } catch (e) {}
+    }
+    clearTimeout(queryTimer); queryTimer = 0;
+    finalAccum = ''; interimText = ''; lastQueryText = '';
+    updateGoButton();
+    releaseWakeLock();
+    diag('sr', 'durdu');
+    if (statusMsg) {
+      const cls = /bulunamadı|ulaşılamıyor|desteklemiyor|izin|izin verilmedi|engel/i.test(statusMsg) ? 'err' : '';
+      setStatus(statusMsg, cls);
+    } else if (state.storyReady) {
+      setStatus('Durduruldu.', '');
+    }
+  }
+
+  $('go').addEventListener('click', () => {
+    if (listen.want) stopListening();
+    else startListening();
+  });
+
+  // ---------- Arayüz olayları ----------
+  $('all').addEventListener('change', () => {
+    const on = $('all').checked;
+    state.coreWanted = on;
+    worker.postMessage({ type: 'config', all: on });
+    if (on && state.storyReady && !state.coreReady) {
+      setStatus('Ortam diyalogları yükleniyor…', 'busy');
+    } else {
+      updateDataInfo();
+      if (state.storyReady) {
+        if (listen.want) setStatus('Dinliyor…', 'ok');
+        else setStatus('Hazır: ' + fmt(state.counts.story) + ' satır', 'ok');
+      }
+    }
+  });
+
+  function sendPrefetchConfig() {
+    worker.postMessage({ type: 'config', prefetch: currentPrefetchCount() });
+    if (currentPrefetchCount() === 0) {
+      prefetchQueue = []; prefetchQueued.clear(); lastNext = [];
+    }
+    updatePrefetchInfo();
+  }
+  $('prefetchOn').addEventListener('change', sendPrefetchConfig);
+  $('prefetch').addEventListener('change', sendPrefetchConfig);
+
+  $('loadUrl').addEventListener('click', () => {
+    const val = $('url').value.trim();
+    if (!val) {
+      setStatus('Adres boş; paketli hızlı veri yükleniyor…', 'busy');
+      loadPackaged();
+      return;
+    }
+    let full;
+    try { full = new URL(val, location.href).href; }
+    catch (e) { setStatus('Geçersiz adres.', 'err'); return; }
+    loadRawUrl(full);
+  });
+
+  $('reloadPackaged').addEventListener('click', () => { loadPackaged(); });
+
+  $('file').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    loadRawFile(f);
+    e.target.value = '';
+  });
+
+  $('clearCache').addEventListener('click', () => {
+    memCache.clear();
+    try {
+      if (idbDb) idbDb.transaction('tr', 'readwrite').objectStore('tr').clear();
+    } catch (e) {}
+    updatePrefetchInfo();
+    logEvent('çeviri önbelleği temizlendi');
+  });
+
+  if ('documentPictureInPicture' in window) {
+    $('pip').hidden = false;
+    $('pip').addEventListener('click', togglePip);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && listen.want) {
+      requestWakeLock();
+      if (!listen.rec && !listen.timer) scheduleRestart(120);
+    }
+  });
+
+  // ---------- Başlangıç ----------
+  (async function init() {
+    diag('sr', SR ? 'kullanılabilir' : 'desteklenmiyor');
+    diag('data', 'yükleniyor…');
+    updateGoButton();
+    renderDiag();
+    updateDataInfo();
+    await openIDB();
+    if (!SR) setStatus('Uyarı: bu tarayıcı konuşma tanımayı desteklemiyor (Chrome/Edge dene).', 'warn');
+    loadPackaged();
+  })();
+})();
 </script>
 </body>
 </html>
