@@ -32,6 +32,8 @@
   const GLOBAL_MIN = 0.58;    // global eşleşme için taban puan eşiği
   const SEQ_MIN = 0.5;        // sıradaki satır için taban puan eşiği
   const CONTENT_IDF_SINGLE = 7; // tek içerik kelimeli global eşleşme için nadirlik
+  const FOLLOW_AHEAD = 16;     // takip modunda kaç sonraki satıra bakılır
+  const FOLLOW_TTL = 120000;   // takip modunun hareketsizlik süresi (ms)
 
   const RE_TAG = /~[^~]*~/g;
   const RE_HTML = /<[^>]*>/g;
@@ -96,6 +98,44 @@
       prev2.set(prev); prev.set(cur);
     }
     return prev[lb];
+  }
+
+  // İki kelime ASR hatalarına toleranslı biçimde aynı mı?
+  function tokMatch(a, b) {
+    if (a === b) return true;
+    const la = a.length, lb = b.length;
+    if (Math.min(la, lb) < 4 || Math.abs(la - lb) > 1) return false;
+    if (a.indexOf(b) === 0 || b.indexOf(a) === 0) return true;
+    if (Math.min(la, lb) >= 5) return editDistance(a, b, 1) <= 1;
+    return false;
+  }
+
+  // Duyulan kelimeler beklenen satırın BAŞINDAN ne kadarını karşılıyor?
+  // Aradaki "are/no/of" gibi görev kelimeleri atlanabilir; içerik kelimesi atlanamaz.
+  function prefixStats(q, exp) {
+    let ei = 0, matched = 0;
+    for (let qi = 0; qi < q.length && ei < exp.length; qi++) {
+      const qt = q[qi];
+      let found = -1;
+      for (let k = 0; k <= 2 && ei + k < exp.length; k++) {
+        if (tokMatch(qt, exp[ei + k])) { found = ei + k; break; }
+      }
+      if (found < 0) {
+        // Baştaki dolgu kelimesini ("so", "uh") yok say
+        if (matched === 0 && qi === 0 && STOP.has(qt)) continue;
+        break;
+      }
+      if (found > ei) {
+        let skipOk = true;
+        for (let s = ei; s < found; s++) {
+          if (!STOP.has(exp[s])) { skipOk = false; break; }
+        }
+        if (!skipOk) break;
+      }
+      matched++;
+      ei = found + 1;
+    }
+    return { matched: matched, expConsumed: ei };
   }
 
   function Matcher() {
@@ -418,6 +458,77 @@
     }
   };
 
+  // Takip modu: bir satır bulunduktan sonra sahnenin sıradaki satırları
+  // bilinir. Duyulan cümlenin başlangıcı beklenen satırla eşleştiği anda
+  // (tam cümleyi beklemeden) o satıra atlanır; metin her zaman senaryodaki
+  // tam satırdır. Aynı anda birkaç satır ileriye bakılır (atlanan satır olursa).
+  // Dönüş: { status: 'advance', hit } | { status: 'ignore' } |
+  //        { status: 'no_match' } | { status: 'clear' }
+  Matcher.prototype.followStep = function (query, now, fromRow) {
+    const base = (typeof fromRow === 'number' && fromRow >= 0 && fromRow < this.N) ? fromRow : this.lastRow;
+    if (base < 0 || base >= this.N) return { status: 'clear' };
+    const q = tokens(query);
+    if (!q.length) return { status: 'ignore' };
+
+    const ahead = this.nextRows(base, FOLLOW_AHEAD);
+    let best = null, bestScore = -Infinity, bestMatched = 0;
+    for (let i = 0; i < ahead.length; i++) {
+      const r = ahead[i].row;
+      const k = i + 1;
+      const exp = tokens(this.texts[r]);
+      if (!exp.length) continue;
+      const st = prefixStats(q, exp);
+      // İlk sıradaki satırda genellikle 2 kelime yeter; ilk kelime ayırt edici
+      // bir içerik kelimesiyse (uzun/nadir) tek başına da ilerletir. İleriye
+      // atladıkça daha fazla kelime duyulmuş olması gerekir.
+      let need;
+      if (k === 1) {
+        const first = exp[0];
+        const distinctive = !STOP.has(first) && (first.length >= 6 || this.idf(first) >= 6);
+        need = distinctive ? 1 : Math.min(2, exp.length);
+      } else if (k <= 4) need = 2;
+      else if (k <= 8) need = 3;
+      else need = 4;
+      if (exp.length < need) need = exp.length;
+      // Birden fazla satır atlarken tek kelimelik kısa satırlar yanlış
+      // tetiklenebilir; en az iki kelimelik satırları değerlendir.
+      if (k > 1 && exp.length < 2) continue;
+      if (st.matched < need) continue;
+      const sc = st.matched - 0.2 * (k - 1);
+      if (sc > bestScore) { bestScore = sc; best = { row: r, k: k }; bestMatched = st.matched; }
+    }
+
+    // Şu an ekranda olan satırın devamı / yankısı mı? Sorgu mevcut satırın
+    // başıyla daha güçlü eşleşiyorsa (ya da eşitse ve satırlar birebir aynı
+    // değilse) ilerlemek için henüz erken demektir.
+    const cur = tokens(this.texts[base]);
+    const curSt = prefixStats(q, cur);
+    if (best && curSt.matched >= 1) {
+      if (curSt.matched > bestMatched) best = null;
+      else if (curSt.matched === bestMatched) {
+        const bt = tokens(this.texts[best.row]);
+        const sameLine = bt.join(' ') === cur.join(' ');
+        const fullyCovered = curSt.matched >= cur.length && bestMatched >= bt.length;
+        // Birebir aynı satır yalnızca hemen sıradaki satırsa ilerletilebilir;
+        // daha ilerideki kopya, mevcut satırın yankısı olabilir.
+        if (!(sameLine && best.k === 1 && fullyCovered)) best = null;
+      }
+    }
+
+    if (best) {
+      const bonus = 0.16 * Math.pow(0.94, best.k - 1);
+      const b = {
+        row: best.row, score: 1 + bonus, base: 1, coverage: 1, precision: 1,
+        seq: best.k, table: this.tableKeys[this.rowTable[best.row]], follow: true
+      };
+      return { status: 'advance', hit: this._finish(b) };
+    }
+
+    if (curSt.matched >= 1) return { status: 'ignore' };
+    if (!ahead.length) return { status: 'clear' }; // tablo bitti: yeni sahne global aranabilir
+    return { status: 'no_match' };
+  };
+
   // Eşleşen satırdan sonra aynı tablodaki diyalog satırları (önçeviri için).
   Matcher.prototype.nextRows = function (row, count) {
     const out = [];
@@ -439,5 +550,7 @@
   Matcher.cleanText = cleanText;
   Matcher.tokens = tokens;
   Matcher.editDistance = editDistance;
+  Matcher.FOLLOW_AHEAD = FOLLOW_AHEAD;
+  Matcher.FOLLOW_TTL = FOLLOW_TTL;
   return Matcher;
 });

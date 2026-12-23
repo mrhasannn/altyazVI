@@ -10,6 +10,9 @@ const CACHE_NAME = 'altyazi-data-v5';
 const PREFIX = { core: 'c', story: 's', minigame: 'm' };
 
 let ds = { story: null, core: null };
+let follow = null;            // { which: 'story'|'core', row, at } takip modu
+let consumedUtt = -1;         // eşleşme üretmiş son SR sonuç indeksi
+let consumedSession = -1;     // consumedUtt'in ait olduğu SR oturumu
 let mode = 'packaged';        // 'packaged' | 'raw'
 let coreUrl = 'data/core.tsv';
 let useCore = false;
@@ -160,6 +163,8 @@ async function loadPackaged(m) {
   useCore = !!m.all;
   if (typeof m.prefetch === 'number') prefetchCount = m.prefetch;
   ds = { story: null, core: null };
+  follow = null;
+  consumedUtt = -1; consumedSession = -1;
   coreLoading = null;
   try {
     const text = await fetchText(m.storyUrl, 'Altyazı verisi');
@@ -199,6 +204,8 @@ async function loadRaw(m) {
   useCore = !!m.all;
   if (typeof m.prefetch === 'number') prefetchCount = m.prefetch;
   ds = { story: null, core: null };
+  follow = null;
+  consumedUtt = -1; consumedSession = -1;
   coreLoading = null;
   try {
     let text;
@@ -267,34 +274,102 @@ function applyConfig(m) {
   }
 }
 
-function doSearch(m) {
-  const cur = ds;
-  const now = Date.now();
-  const a = cur.story ? cur.story.find(m.q, now) : null;
-  const b = (useCore && cur.core) ? cur.core.find(m.q, now) : null;
-  let best = null, which = null;
-  if (a && b) {
-    if (b.score > a.score) { best = b; which = 'core'; }
-    else { best = a; which = 'story'; }
-  } else if (a) { best = a; which = 'story'; }
-  else if (b) { best = b; which = 'core'; }
+function globalFind(cur, query, now) {
+  const a = cur.story ? cur.story.find(query, now) : null;
+  const b = (useCore && cur.core) ? cur.core.find(query, now) : null;
+  if (a && b) return b.score > a.score ? { hit: b, which: 'core' } : { hit: a, which: 'story' };
+  if (a) return { hit: a, which: 'story' };
+  if (b) return { hit: b, which: 'core' };
+  return null;
+}
 
-  if (!best) {
-    postMessage({ type: 'hit', seq: m.seq, kind: m.kind || 'mic', hit: null });
-    return;
-  }
-  const matcher = cur[which];
-  matcher.commit(best, now);
-  const next = prefetchCount > 0 ? matcher.nextRows(best.row, prefetchCount).map(function (x) { return x.text; }) : [];
+function postResult(m, hit, which, matcher, now) {
+  matcher.commit(hit, now);
+  const next = prefetchCount > 0
+    ? matcher.nextRows(hit.row, prefetchCount).map(function (x) { return x.text; })
+    : [];
   postMessage({
     type: 'hit', seq: m.seq, kind: m.kind || 'mic',
     hit: {
-      ds: which, row: best.row, table: best.table, tableName: best.tableName, text: best.text,
-      score: +best.score.toFixed(3), base: +best.base.toFixed(3),
-      coverage: +best.coverage.toFixed(3), precision: +best.precision.toFixed(3),
-      seqOffset: best.seq, next: next
+      ds: which, row: hit.row, table: hit.table, tableName: hit.tableName, text: hit.text,
+      score: +hit.score.toFixed(3), base: +hit.base.toFixed(3),
+      coverage: +hit.coverage.toFixed(3), precision: +hit.precision.toFixed(3),
+      seqOffset: hit.seq, next: next, follow: !!hit.follow
     }
   });
+}
+
+function postNoHit(m, followed) {
+  postMessage({
+    type: 'hit', seq: m.seq, kind: m.kind || 'mic', hit: null,
+    followed: !!followed
+  });
+}
+
+function doSearch(m) {
+  const cur = ds;
+  const now = Date.now();
+  const kind = m.kind || 'mic';
+  if (follow && !cur[follow.which]) follow = null;
+
+  // SR oturumlarındaki sonuç indeksleri 0'dan başlar. Aynı oturumda eşleşme
+  // üretmiş bir sonucun kalan/final yankısı gelirse hiçbir şeyi değiştirme.
+  let utt = -1;
+  if (kind === 'mic') {
+    utt = typeof m.utt === 'number' ? m.utt : -1;
+    const sess = typeof m.session === 'number' ? m.session : 0;
+    if (sess !== consumedSession) { consumedSession = sess; consumedUtt = -1; }
+    if (utt >= 0 && utt <= consumedUtt) { postNoHit(m, true); return; }
+  }
+
+  // Bir satır bulunduktan sonra sahne takibi: global arama yapmadan sıradaki
+  // satırları bekle; duyulan başlangıç eşleşince tam satıra geç.
+  if (kind === 'mic' && follow) {
+    if (now - follow.at <= Matcher.FOLLOW_TTL) {
+      const fm = cur[follow.which];
+      let fr = null;
+      try { fr = fm.followStep(m.q, now, follow.row); }
+      catch (e) { fr = null; }
+
+      if (fr && fr.status === 'advance') {
+        follow = { which: follow.which, row: fr.hit.row, at: now };
+        if (utt >= 0) consumedUtt = utt;
+        postResult(m, fr.hit, follow.which, fm, now);
+        return;
+      }
+      if (fr && fr.status === 'ignore') {
+        postNoHit(m, true);
+        return;
+      }
+      if (fr && fr.status === 'no_match') {
+        // Sahne değişmiş olabilir: yeterince uzun bir cümle global olarak
+        // yüksek güvenle eşleşiyorsa takipten çık.
+        const qt = Matcher.tokens(m.q);
+        let g = null;
+        if (qt.length >= 3) {
+          g = globalFind(cur, m.q, now);
+          if (g && !(g.hit.base >= 0.82 || (qt.length >= 5 && g.hit.base >= 0.72))) g = null;
+        }
+        if (!g) { postNoHit(m, true); return; }
+        follow = { which: g.which, row: g.hit.row, at: now };
+        if (utt >= 0) consumedUtt = utt;
+        postResult(m, g.hit, g.which, cur[g.which], now);
+        return;
+      }
+      // 'clear' (tablo bitti) veya beklenmeyen durum: global aramaya düş
+      follow = null;
+    } else {
+      follow = null;
+    }
+  }
+
+  const g = globalFind(cur, m.q, now);
+  if (!g) { postNoHit(m, false); return; }
+  if (kind === 'mic') {
+    follow = { which: g.which, row: g.hit.row, at: now };
+    if (utt >= 0) consumedUtt = utt;
+  }
+  postResult(m, g.hit, g.which, cur[g.which], now);
 }
 
 self.onmessage = function (ev) {
@@ -303,6 +378,7 @@ self.onmessage = function (ev) {
     case 'loadPackaged': loadPackaged(m); break;
     case 'loadRaw': loadRaw(m); break;
     case 'config': applyConfig(m); break;
+    case 'resetFollow': follow = null; consumedUtt = -1; consumedSession = -1; break;
     case 'search':
       if (!ds.story) postMessage({ type: 'hit', seq: m.seq, kind: m.kind || 'mic', hit: null, notReady: true });
       else doSearch(m);

@@ -96,7 +96,7 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
 </head>
 <body>
 <header class="top">
-  <div class="brand"><h1>Canlı Türkçe Altyazı</h1><span class="ver">v5.1</span></div>
+  <div class="brand"><h1>Canlı Türkçe Altyazı</h1><span class="ver">v5.2</span></div>
   <div id="status" class="status busy"><span class="dot"></span><span id="statusText">Hazırlanıyor…</span></div>
 </header>
 
@@ -451,9 +451,9 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
 
     diag('match', hit.tableName + ' • satır ' + hit.row + ' • ' + hit.ds +
       ' • puan ' + Number(hit.score).toFixed(2) + ' • taban ' + Number(hit.base).toFixed(2) +
-      (hit.seqOffset ? ' • sıra +' + hit.seqOffset : ''));
+      (hit.seqOffset ? ' • sıra +' + hit.seqOffset : '') + (hit.follow ? ' • takip' : ''));
     logEvent('eşleşme ' + hit.tableName + '#' + hit.row + ' (' + Number(hit.score).toFixed(2) +
-      (hit.seqOffset ? ', sıra +' + hit.seqOffset : '') + ')');
+      (hit.seqOffset ? ', sıra +' + hit.seqOffset : '') + (hit.follow ? ', takip' : '') + ')');
 
     if (currentPrefetchCount() > 0) setPrefetchFromNext(hit.next || []);
     else { prefetchQueue = []; prefetchQueued.clear(); lastNext = []; updatePrefetchInfo(); }
@@ -634,8 +634,12 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
   }
 
   // ---------- Arama sonuçları ----------
+  let consumedUtt = -1;   // hit üreten SR sonuç indeksi: kalan/yankı sonuçları yok sayılır
+  let activeUtt = -1;     // şu an işlenen SR sonuç indeksi
+  let srSession = 0;      // her SR oturumunda artar (sonuç indeksleri sıfırlanır)
+  const seqUtt = new Map(); // search seq -> SR sonuç indeksi
   function resetSpeechBuffers() {
-    finalAccum = ''; interimText = ''; lastQueryText = '';
+    finalAccum = ''; interimText = ''; lastQueryText = ''; activeUtt = -1;
   }
   function onSearchResult(m) {
     if (m.hit) {
@@ -643,8 +647,17 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
       lastAcceptedSeq = m.seq;
       if (m.kind === 'mic') {
         clearTimeout(queryTimer); queryTimer = 0;
+        const u = seqUtt.get(m.seq);
+        // Daha önce gösterilmiş bir cümlenin (farklı sorgu seq'i ile gelen)
+        // final/geçici yankısı yeni satıra geçirmesin.
+        if (typeof u === 'number' && u >= 0 && u <= consumedUtt) {
+          seqUtt.delete(m.seq);
+          return;
+        }
+        if (typeof u === 'number' && u >= 0) consumedUtt = u;
         resetSpeechBuffers();
       }
+      seqUtt.delete(m.seq);
       showHit(m.hit, m.kind);
       return;
     }
@@ -671,11 +684,19 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
   function sendSearch(q, kind) {
     q = (q || '').trim();
     if (!q) return;
-    const key = kind + '|' + q;
+    const utt = kind === 'mic' ? activeUtt : -1;
+    // Aynı SR oturumundaki aynı geçici sonuç tekrar sorguya dönüşmesin; yeni
+    // bir cümle (yeni sonuç indeksi) aynı metni söylese bile gönderilir.
+    const key = kind + '|' + utt + '|' + q;
     if (key === lastQueryText && Date.now() - lastQueryAt < 1200) return;
     lastQueryText = key; lastQueryAt = Date.now();
     searchSeq++;
-    worker.postMessage({ type: 'search', q: q, seq: searchSeq, kind: kind });
+    seqUtt.set(searchSeq, utt);
+    if (seqUtt.size > 80) { const first = seqUtt.keys().next().value; seqUtt.delete(first); }
+    worker.postMessage({
+      type: 'search', q: q, seq: searchSeq, kind: kind,
+      utt: utt, session: kind === 'mic' ? srSession : 0
+    });
     diag('heard', q);
   }
   function queueQuery(q, immediate, kind) {
@@ -772,6 +793,8 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
     listen.want = true; listen.retries = 0; listen.networkErr = false;
     updateGoButton();
     finalAccum = ''; interimText = ''; lastQueryText = ''; lastQueryAt = 0;
+    consumedUtt = -1; activeUtt = -1; seqUtt.clear();
+    worker.postMessage({ type: 'resetFollow' });
     $('setup').open = false;
     if (!state.storyReady && !state.loading) {
       // veri hiç yüklenmediyse (ör. önceki yükleme hata verdi) tekrar dene
@@ -801,6 +824,8 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
     r.interimResults = true;
     r.maxAlternatives = 1;
     listen.rec = r;
+    srSession++;
+    consumedUtt = -1; activeUtt = -1; // yeni SR oturumu: sonuç indeksleri sıfırdan başlar
 
     r.onstart = () => {
       if (listen.rec !== r) return;
@@ -813,11 +838,16 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
       if (listen.rec !== r) return;
       listen.retries = 0; listen.networkErr = false;
       let fin = '', inter = '';
+      let maxIdx = -1;
       for (let i = e.resultIndex; i < e.results.length; i++) {
+        if (i <= consumedUtt) continue; // gösterilen cümlenin kalanı / final yankısı
         const res = e.results[i];
         const txt = (res[0] && res[0].transcript) || '';
         if (res.isFinal) fin += ' ' + txt; else inter += ' ' + txt;
+        maxIdx = i;
       }
+      if (maxIdx < 0) return;
+      activeUtt = maxIdx;
       fin = fin.trim(); inter = inter.trim();
       if (fin && isEchoOfShown(fin)) fin = '';
       if (fin) {
@@ -896,6 +926,8 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
     }
     clearTimeout(queryTimer); queryTimer = 0;
     finalAccum = ''; interimText = ''; lastQueryText = '';
+    consumedUtt = -1; activeUtt = -1; seqUtt.clear();
+    worker.postMessage({ type: 'resetFollow' });
     updateGoButton();
     releaseWakeLock();
     diag('sr', 'durdu');

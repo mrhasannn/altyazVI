@@ -4,12 +4,13 @@ GTA VI oynarken ara sahnelerdeki İngilizce konuşmaları mikrofondan dinler, oy
 
 Canlı sürüm: <https://mrhasannn.github.io/altyazVI/>
 
-> Bu sürüm (v5) tek sayfa bir web uygulamasıdır. Kurulum gerektirmez; Chrome veya Edge ile açıp “Dinlemeye başla” demen yeterli.
+> Bu sürüm (v5.2) tek sayfa bir web uygulamasıdır. Kurulum gerektirmez; Chrome veya Edge ile açıp “Dinlemeye başla” demen yeterli.
 
 ## Özellikler
 
 - **Mikrofonla canlı dinleme:** Web Speech API ile İngilizce konuşmayı gerçek zamanlı yazar; geçici (interim) ve kesin (final) sonuçları birleştirir.
 - **Bulanık eşleştirme:** Yazım/konuşma tanıma hatalarına toleranslı akıllı eşleştirme (`matcher.js`). Sahnelerdeki konuşma sırasını bağlam olarak kullanır, bir sonraki satırı ödüllendirir.
+- **Sahne takibi (oyun altyazısı gibi):** Bir satır yakalandıktan sonra aynı sahnenin sıradaki replikleri bilinir; kalıp cümlenin başlangıcı duyulduğu anda tam satır ekrana gelir, cümlenin bitmesi beklenmez. Ekrandaki satırın devamı ya da final yankısı yeni bir satırı tetiklemez; yeni satıra yalnızca gerçekten başlandığında geçilir.
 - **Hızlı başlangıç verisi:** 49 MB'lık ham TSV yerine, yalnızca diyaloglardan üretilmiş kompakt `data/story.tsv` (245.801 satır, sıkıştırılmış ~3,6 MB) kullanılır. İlk açılıştan sonra veri tarayıcı önbelleğinden (Cache Storage) okunur.
 - **Anında Türkçe çeviri:** Google Translate (yedek: MyMemory) üzerinden çevirir; sonuçlar IndexedDB'de saklanır, tekrar eden satırlar anında gelir.
 - **Önçeviri:** Eşleşen satırdan sonra aynı tablodaki sonraki 12 satır (ayarlanabilir) arka planda çevrilir.
@@ -109,13 +110,14 @@ git push origin main
 ### Test notları
 
 - Eşleştirme doğruluğu Node ile 245.799 satır üzerinde ölçüldü: rastgele tam cümlelerde %85, bozuk ASR benzeri girdide (kelime bozulma oranı %8–25) %70–78, sıralı sahne simülasyonunda tam metin doğruluğu %96 (temiz) / %86 (bozuk). Sorgu süresi ~10–25 ms.
-- Arayüz Playwright ile test edildi: paketli veri yükleme, çeviri + IndexedDB kalıcılığı, önçeviri tamamlanması, ortam verisi açma/kapama, PiP güncellemesi, sahte `SpeechRecognition` ile sıralı sahne akışı, `no-speech` sonrası yeniden başlatma, `network` hatasında artan gecikmeli 4 deneme, paketli veri 404 olduğunda ham TSV'ye otomatik geçiş ve 49 MB ham TSV dosyasından yükleme.
+- Arayüz Playwright ile test edildi: paketli veri yükleme, çeviri + IndexedDB kalıcılığı, önçeviri tamamlanması, ortam verisi açma/kapama, PiP güncellemesi, sahte `SpeechRecognition` ile sıralı sahne akışı, sahne takibinde başlangıçtan tam satıra geçiş ve yankı/tekrar yoksayma, gecikmeli çeviride önceki altyazıyı ekranda tutma, `no-speech` sonrası yeniden başlatma, `network` hatasında artan gecikmeli 4 deneme, paketli veri 404 olduğunda ham TSV'ye otomatik geçiş ve 49 MB ham TSV dosyasından yükleme.
 - Gerçek mikrofon ve tarayıcı konuşma tanıma servisi, sunucu tarafı olmayan test ortamında doğrulanamadı; kendi cihazınızda Chrome/Edge ile deneyin.
 
 ## Bilinen sınırlar
 
 - Web Speech API kalitesi tarayıcıya, mikrofona, ortam gürültüsüne ve ağa bağlıdır. GTA VI'nın özel isimlerini yanlış yazabilir; bulanık eşleştirme bunun bir kısmını telafi eder.
 - İlk cümle çok kısa ve yaygın bir kelimeyse (ör. tek başına “What?” veya “Lucia!”) yanlış pozitifleri önlemek için global eşleşme reddedilir; sahne bağlamı başladıktan sonra kısa satırlar sırayla yakalanır.
+- Sahne takibi aynı tablo içinde ileriye doğru 16 satıra bakar; aradaki atlanan replikleri telafi eder. Tablo bittiğinde yeni sahne için ilk cümlenin birkaç kelimesi duyulunca global aramaya dönülür.
 - Aynı metin veri setinde birden çok kez geçebilir; sıra bağlamı yoksa ilk/güçlü eşleşme seçilir, çeviri aynıdır.
 - Çeviri Google'ın genel (anahtarsız) uç noktasını kullanır; yoğun kullanımda geçici olarak sınırlanabilir. Bu durumda MyMemory yedeği ve önbellek devreye girer.
 - `documentPictureInPicture` yalnızca masaüstü Chromium tabanlı tarayıcılarda vardır; yoksa düğme gizlenir.
