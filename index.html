@@ -621,11 +621,21 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
   let lastResidual = '';     // en son aranan kalan metin
   let consumedPrefixTokens = []; // tüketilen kısmın kelimeleri (belge değiştiyse kırp)
   let lastResultIdx = -1;     // en son işlenen SR sonuç indeksi
-  const seqQuery = new Map(); // search seq -> { q, base, offset } tüketim eşlemesi
-  function resetSpeechBuffers() {
+  let carryText = '';        // önceki cümleden/oturumdan devreden kısa bağlam
+  const seqQuery = new Map(); // search seq -> { q, base, docDropped, carry } tüketim eşlemesi
+  function capCarry() {
+    const t = Matcher.tokens(carryText);
+    if (t.length > 12) carryText = t.slice(-12).join(' ');
+  }
+  // keepCarry: yeni SR oturumu (Chrome oturumu sık sık bitirir) başlarken
+  // eşleşmemiş son kelimeleri kaybetme; cümle ortada bölünmüş olabilir.
+  function resetSpeechBuffers(keepCarry) {
+    const tail = keepCarry && carryText !== undefined
+      ? Matcher.tokens(residualText()).slice(-10).join(' ') : '';
     lastQueryText = '';
     srParts = []; srText = ''; consumedTokens = 0; consumedPrefixTokens = [];
     lastResidual = ''; lastResultIdx = -1;
+    carryText = tail;
   }
   function docTokens() { return Matcher.tokens(srText).length; }
   function setConsumed(k) {
@@ -645,8 +655,8 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
     }
   }
   function residualText() {
-    if (consumedTokens <= 0) return srText;
-    return Matcher.consumeTokens(srText, consumedTokens);
+    const rest = consumedTokens <= 0 ? srText : Matcher.consumeTokens(srText, consumedTokens);
+    return (carryText + ' ' + rest).trim();
   }
   // Kalan metni, henüz aranmamışsa hemen arar.
   function searchResidual() {
@@ -672,7 +682,12 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
           const k = Math.max(0, m.hit.consume || 0);
           const rest = Matcher.consumeTokens(info.q, k);
           const used = Matcher.tokens(info.q).length - Matcher.tokens(rest).length;
-          setConsumed(info.base + info.offset + used);
+          // Taşıma metni önce tüketilir; sayaç asla geri gitmez (geç gelen
+          // yanıtlar daha önce gösterileni unutturmasın).
+          const fromCarry = Math.min(used, info.carry || 0);
+          if (fromCarry > 0) carryText = Matcher.consumeTokens(carryText, fromCarry);
+          const usedDoc = used - fromCarry;
+          setConsumed(Math.max(consumedTokens, info.base + info.docDropped + usedDoc));
           lastResidual = '';
         }
         const en = cleanText(m.hit.text);
@@ -713,9 +728,15 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
     if (key === lastQueryText && Date.now() - lastQueryAt < 1200) return;
     lastQueryText = key; lastQueryAt = Date.now();
     const sent = kind === 'mic' ? tailQuery(q, 48) : q;
-    const offset = kind === 'mic' ? Matcher.tokens(q).length - Matcher.tokens(sent).length : 0;
+    const dropped = kind === 'mic' ? Matcher.tokens(q).length - Matcher.tokens(sent).length : 0;
+    const carryTok = kind === 'mic' ? Matcher.tokens(carryText).length : 0;
+    const carryInSent = Math.max(0, carryTok - dropped);
+    const docDropped = Math.max(0, dropped - carryTok);
     searchSeq++;
-    seqQuery.set(searchSeq, { q: sent, base: kind === 'mic' ? consumedTokens : 0, offset: offset });
+    seqQuery.set(searchSeq, {
+      q: sent, base: kind === 'mic' ? consumedTokens : 0,
+      docDropped: docDropped, carry: carryInSent
+    });
     if (seqQuery.size > 80) { const first = seqQuery.keys().next().value; seqQuery.delete(first); }
     worker.postMessage({ type: 'search', q: sent, seq: searchSeq, kind: kind });
     diag('heard', sent);
@@ -842,7 +863,7 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
     r.interimResults = true;
     r.maxAlternatives = 1;
     listen.rec = r;
-    resetSpeechBuffers(); // yeni SR oturumu: sonuç indeksleri sıfırdan başlar
+    resetSpeechBuffers(true); // yeni SR oturumu: sonuç indeksleri sıfırlanır, bağlam taşınır
 
     r.onstart = () => {
       if (listen.rec !== r) return;
@@ -869,6 +890,14 @@ summary{cursor:pointer;padding:12px 0;font-weight:600;color:#d9d1ef;list-style-p
       if (maxIdx > lastResultIdx) {
         let prefix = 0;
         for (let i = 0; i < maxIdx; i++) prefix += Matcher.tokens(srParts[i] || '').length;
+        // Yeni cümleden önceki eşleşmemiş kuyruğu kısa bağlam olarak taşı
+        // (yeni cümlenin kelimelerini ikinci kez eklemeden).
+        const docRest = consumedTokens <= 0 ? srText : Matcher.consumeTokens(srText, consumedTokens);
+        const oldToks = Matcher.tokens(docRest);
+        let newLen = 0;
+        for (let i = maxIdx; i < srParts.length; i++) newLen += Matcher.tokens(srParts[i] || '').length;
+        const keep = oldToks.slice(0, Math.max(0, oldToks.length - newLen));
+        carryText = Matcher.tokens(carryText).concat(keep).slice(-10).join(' ');
         if (prefix > consumedTokens) setConsumed(prefix);
         lastResultIdx = maxIdx;
       }
